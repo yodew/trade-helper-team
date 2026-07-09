@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# uv / local virtual environments
+.venv/
+
+# Trade Helper private runtime data
+.trade-helper/
+plugins/trade-helper/**/data/*.sqlite
+plugins/trade-helper/**/data/*.sqlite-*
+skills/**/data/*.sqlite
+skills/**/data/*.sqlite-*
+plugins/trade-helper/**/config/*.json
+plugins/trade-helper/**/outbox/*
+!plugins/trade-helper/**/outbox/.gitkeep
+plugins/trade-helper/**/logs/*
+plugins/trade-helper/**/backups/*
+
+# Local credentials and environment files
+.env
+.env.*
+*.pem
+*.key
+smtp.json
+
+# OS/editor noise
+.DS_Store
+.idea/
+.vscode/

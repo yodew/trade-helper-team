@@ -1,0 +1,35 @@
+{
+  "name": "trade-helper",
+  "version": "0.1.0",
+  "description": "Foreign trade assistant for sample email drafting, customer management, and personalized sample email sending.",
+  "author": {
+    "name": "Trade Helper"
+  },
+  "license": "MIT",
+  "keywords": [
+    "foreign-trade",
+    "customer-management",
+    "email",
+    "samples",
+    "smtp"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Trade Helper",
+    "shortDescription": "Manage trade customers and sample emails.",
+    "longDescription": "Trade Helper manages foreign-trade customer records, drafts professional English sample emails from image folders, and sends personalized sample emails with zipped attachments through user-configured SMTP.",
+    "developerName": "Trade Helper",
+    "category": "Productivity",
+    "capabilities": [
+      "Write",
+      "Files",
+      "Email",
+      "Data"
+    ],
+    "defaultPrompt": [
+      "Record and search my foreign-trade customers.",
+      "Draft an English sample email from this image folder.",
+      "Preview a sample email batch for selected customers."
+    ]
+  }
+}

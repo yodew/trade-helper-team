@@ -1,0 +1,4 @@
+interface:
+  display_name: "Customer Info Manager"
+  short_description: "Manage and search foreign-trade customers"
+  default_prompt: "Use $customer-info-manager to record, update, tag, and search foreign-trade customer information."

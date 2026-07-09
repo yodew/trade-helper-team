@@ -1,0 +1,4 @@
+interface:
+  display_name: "Sample Image Email"
+  short_description: "Draft trade emails from sample image folders"
+  default_prompt: "Use $sample-image-email to draft a professional English trade email from a folder of sample product images."
