@@ -1,117 +1,105 @@
-# Trade Helper 外贸助手插件
+# Trade Helper 外贸助手
 
-Trade Helper 是一个本地 Codex 插件，当前包含三个能力：
+Trade Helper 是一个本地优先、跨 Agent 客户端的外贸助手插件，支持 Codex、Claude Code、Qwen Code、Kimi Code CLI 和 Cursor。
 
-- 根据样品图片目录生成专业英文外贸邮件模板。
-- 管理客户信息、标签、跟进记录和高频外贸筛选查询。
-- 将样品图片目录打包为 ZIP 附件，并给客户库中检索出的客户发送个性化邮件。
+当前能力：
 
-## 设计原则
+- 根据样品图片目录生成专业、自然的英文外贸邮件。
+- 记录、更新、查询、筛选和标记客户，维护跟进事件。
+- 将样品图片安全打包为 ZIP，为客户库中的客户生成个性化邮件。
+- 强制执行“预览计划 -> 用户确认 -> 发送”，逐客户记录成功或失败状态。
 
-- 客户必须来自 `customer-info-manager` 客户库，邮件发送工具不允许绕过客户库直接输入任意收件箱。
-- 批量发送前默认先预览，确认后再发送。
-- SMTP 密码、客户数据库、日志、附件输出等私有信息放在 `~/.trade-helper`，不提交到 git。
-- 插件升级或新增能力必须先生成提案，经用户确认后再修改插件或 Skill。
+## 安全边界
+
+- 收件人只能来自客户数据库，不接受绕过客户库的任意邮箱列表。
+- 样品目录拒绝符号链接、越界文件、超限文件数量和超限附件。
+- 真实发送需要预览返回的计划 ID 和确认令牌；附件变化或计划过期后必须重新预览。
+- SMTP 密码、客户数据库、发送记录和附件位于 `~/.trade-helper`，不提交到 Git。
+- 邮件文案会避免明显的垃圾邮件式表达，但无法保证邮件服务商一定投递到收件箱。SPF、DKIM、DMARC、域名信誉和发送节奏仍需正确配置。
 
 ## 初始化
 
-推荐使用 `uv` 管理 Python 环境：
+安装器本身可由系统 Python 3.8+ 启动，实际运行环境由 uv 管理为 Python 3.10+。
+
+先查看安装计划：
 
 ```bash
-cd plugins/trade-helper
-python3 scripts/bootstrap.py
-uv sync
-uv run python scripts/setup.py
-uv run python scripts/healthcheck.py
+python3 scripts/install.py --client codex --dry-run
 ```
 
-如果没有安装 `uv`，`bootstrap.py` 会输出安装计划。确认后再执行：
+确认后初始化；如果 uv 缺失，允许安装器安装：
 
 ```bash
-python3 scripts/bootstrap.py --install-missing
+python3 scripts/install.py --client codex --install-missing
 ```
 
-如果暂时不安装 `uv`，可以先用系统 Python 运行健康检查：
+可将客户端替换为 `claude`、`qwen`、`kimi` 或 `cursor`。初始化后运行：
 
 ```bash
-python3 scripts/healthcheck.py
+uv run trade-helper healthcheck
 ```
 
-`setup.py` 会初始化：
+## 客户端安装
+
+### Codex
+
+仓库已包含 `.codex-plugin/plugin.json`、`.mcp.json` 和 `.agents/plugins/marketplace.json`。本地 marketplace 名称为 `trade-helper-local`。
+
+### Claude Code
+
+本地开发测试：
+
+```bash
+claude --plugin-dir /absolute/path/to/plugins/trade-helper
+```
+
+### Qwen Code
+
+```bash
+qwen extensions install /absolute/path/to/plugins/trade-helper
+```
+
+### Kimi Code CLI
+
+在 Kimi 会话中执行：
+
+```text
+/plugins install /absolute/path/to/plugins/trade-helper
+/reload
+```
+
+### Cursor
+
+```bash
+python3 scripts/install.py --client cursor --install-missing
+```
+
+安装器会部署通用 Skills，并在修改 Cursor MCP 配置前创建备份。
+
+## 配置与数据
+
+默认工作目录：
 
 ```text
 ~/.trade-helper/
 ├── config/
 │   ├── trade-helper.json
-│   └── smtp.example.json
-├── data/
-│   └── customers.sqlite
+│   ├── smtp.example.json
+│   └── smtp.json
+├── data/customers.sqlite
 ├── outbox/
 ├── logs/
-└── backups/
+├── backups/
+├── runtime/              # uv 管理的共享 Python 环境
+└── proposals/
 ```
 
-## SMTP 配置
+可以用 `TRADE_HELPER_HOME` 修改工作目录，用 `TRADE_HELPER_CONFIG` 指定统一配置文件。
 
-复制模板：
+## 开发验证
 
 ```bash
-cp ~/.trade-helper/config/smtp.example.json ~/.trade-helper/config/smtp.json
+uv sync
+uv run pytest
+uv run trade-helper healthcheck
 ```
-
-然后手动填写真实 SMTP 信息。不要把 `smtp.json` 提交到 git。
-
-## 常用命令
-
-健康检查：
-
-```bash
-uv run python scripts/healthcheck.py
-```
-
-记录客户：
-
-```bash
-uv run python skills/customer-info-manager/scripts/customer_db.py upsert --data '{"name":"John Smith","company":"ABC Trading","email":"john@example.com","country":"USA","tags":["new customer"],"interested_products":"kitchen storage containers"}'
-```
-
-查询客户：
-
-```bash
-uv run python skills/customer-info-manager/scripts/customer_db.py search --company "ABC Trading"
-```
-
-预览样品邮件：
-
-```bash
-uv run python skills/sample-email-sender/scripts/send_sample_email.py preview \
-  --sample-dir /path/to/sample-images \
-  --company "ABC Trading" \
-  --subject-template "Sample images for {company}" \
-  --body-template "Hi {first_name}, I am sharing the sample image package for {interested_products}."
-```
-
-真实发送：
-
-```bash
-uv run python skills/sample-email-sender/scripts/send_sample_email.py send \
-  --smtp-config ~/.trade-helper/config/smtp.json \
-  --sample-dir /path/to/sample-images \
-  --company "ABC Trading" \
-  --subject-template "Sample images for {company}" \
-  --body-template "Hi {first_name}, I am sharing the sample image package for {interested_products}."
-```
-
-## 自进化提案
-
-对新需求先生成提案：
-
-```bash
-uv run python scripts/evolve.py propose --request "支持从 CSV 导入客户"
-```
-
-提案会判断更适合做成 Skill、Script 工具、数据库迁移，还是插件级能力。确认后再实施。
-
-## Agent / Codex 安装
-
-该插件已经包含 `.codex-plugin/plugin.json` 和 `skills/` 目录，可作为 Codex 插件安装。若使用仓库级 marketplace，需要将插件目录放在 marketplace 根目录的 `plugins/trade-helper`，并添加 marketplace 条目。

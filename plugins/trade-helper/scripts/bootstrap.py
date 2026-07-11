@@ -5,12 +5,18 @@ from __future__ import annotations
 
 import argparse
 import shutil
+import site
 import subprocess
 import sys
+from pathlib import Path
 
 
 def install_uv() -> None:
-    subprocess.check_call([sys.executable, "-m", "pip", "install", "uv"])
+    command = [sys.executable, "-m", "pip", "install"]
+    if sys.prefix == sys.base_prefix:
+        command.append("--user")
+    command.append("uv")
+    subprocess.check_call(command)
 
 
 def main() -> None:
@@ -19,7 +25,13 @@ def main() -> None:
     args = parser.parse_args()
 
     missing: list[str] = []
-    if shutil.which("uv") is None:
+    if shutil.which("uv") is None and not any(
+        path.is_file()
+        for path in (
+            Path(site.getuserbase()) / "bin" / "uv",
+            Path(site.getuserbase()) / "Scripts" / "uv.exe",
+        )
+    ):
         missing.append("uv")
 
     if not missing:

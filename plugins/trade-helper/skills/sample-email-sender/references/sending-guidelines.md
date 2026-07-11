@@ -2,11 +2,12 @@
 
 ## Batch Sending Rules
 
-- Always run a preview before sending unless the user explicitly says to send now.
+- Always run a preview and wait for a separate explicit confirmation before sending. A request that asks to preview and send in one turn is still split at the confirmation boundary.
 - For multiple customers, personalize at least the greeting or first paragraph with customer-specific fields such as name, company, country, product interest, or prior requirements.
 - Use B2B-appropriate wording and avoid spam-prone language.
 - Keep the attachment name descriptive and modest, such as `sample-images-20260708.zip`.
 - Use one ZIP attachment for the sample directory.
+- Do not claim that wording alone guarantees inbox placement. Sender authentication, reputation, consent, cadence, and provider policies also affect delivery.
 
 ## Recipient Rules
 
@@ -18,6 +19,13 @@ Recipients must come from the `customer-info-manager` SQLite database. Valid rec
 - Filters such as country, tag, stage, priority, source, product, or keyword.
 
 Do not allow a free-form recipient list that bypasses the customer database.
+
+## Confirmation and Delivery Ledger
+
+- Preview returns a plan ID, plan hash, confirmation token, expiry, attachment digest, and rendered messages.
+- Send must use the exact plan ID and confirmation token from that preview.
+- If the attachment changes or the plan expires, create a new preview.
+- Record each recipient as pending, sending, sent, or failed so a partial SMTP failure can be retried safely.
 
 ## SMTP Configuration
 

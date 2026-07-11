@@ -1,85 +1,81 @@
-# Trade Helper 工具使用说明
+# Trade Helper 使用说明
 
-## 1. 环境初始化
+优先在对话中直接描述需求，Agent 会调用对应 Skill 和 MCP 工具。以下命令用于手动测试或故障排查。
+
+## 客户管理
+
+记录或补充客户：
 
 ```bash
-cd plugins/trade-helper
-python3 scripts/bootstrap.py
-uv sync
-uv run python scripts/setup.py
-uv run python scripts/healthcheck.py
+uv run trade-helper customer upsert --data '{"name":"John Smith","company":"ABC Trading","email":"john@example.com","country":"USA","tags":["new customer","important customer"],"interested_products":"kitchen storage containers"}'
 ```
 
-如果 `uv` 不存在，先安装 `uv`，或者临时使用：
+系统按邮箱、WhatsApp、电话、姓名+公司匹配。仅提供公司名时，只有数据库中恰好存在一个同名公司记录才会更新；多条记录会要求使用客户 ID。
+
+查询和筛选：
 
 ```bash
-python3 scripts/bootstrap.py --install-missing
-python3 scripts/setup.py
-python3 scripts/healthcheck.py
+uv run trade-helper customer search --company "ABC Trading"
+uv run trade-helper customer search --country USA --tag "important customer"
+uv run trade-helper customer search --product "kitchen storage" --priority high
+uv run trade-helper customer search --query "retail packaging"
 ```
 
-## 2. 客户信息管理
-
-记录或更新客户：
+查看详情和记录跟进：
 
 ```bash
-uv run python skills/customer-info-manager/scripts/customer_db.py upsert --data '{"name":"John Smith","company":"ABC Trading","email":"john@example.com","country":"USA","tags":["new customer","important customer"],"interested_products":"kitchen storage containers"}'
+uv run trade-helper customer show --customer-id 1
+uv run trade-helper customer add-event --customer-id 1 --type follow_up --content "Asked for updated packing details." --next-follow-up-at 2026-07-15
 ```
 
-查询客户：
+## 邮件预览
+
+先生成邮件内容，再创建发送计划：
 
 ```bash
-uv run python skills/customer-info-manager/scripts/customer_db.py search --company "ABC Trading"
-uv run python skills/customer-info-manager/scripts/customer_db.py search --country USA --tag "important customer"
-uv run python skills/customer-info-manager/scripts/customer_db.py search --product "kitchen storage"
-```
-
-查看客户详情：
-
-```bash
-uv run python skills/customer-info-manager/scripts/customer_db.py show --email john@example.com
-```
-
-添加跟进记录：
-
-```bash
-uv run python skills/customer-info-manager/scripts/customer_db.py add-event --email john@example.com --type follow_up --content "Asked whether customer needs updated packing details." --next-follow-up-at 2026-07-15
-```
-
-## 3. 样品邮件预览和发送
-
-先预览：
-
-```bash
-uv run python skills/sample-email-sender/scripts/send_sample_email.py preview \
+uv run trade-helper email preview \
   --sample-dir /path/to/sample-images \
-  --company "ABC Trading" \
-  --subject-template "Sample images for {company}" \
-  --body-template "Hi {first_name}, I am sharing the sample image package for {interested_products}. Please let me know if you would like specifications or a quotation."
+  --customer-id 1 \
+  --subject-template "Sample options for {company}" \
+  --body-template-file /path/to/email-body.txt
 ```
 
-配置 SMTP：
+预览会输出：
+
+- 收件客户和个性化主题/正文摘要。
+- ZIP 路径、文件清单摘要和附件哈希。
+- 计划 ID、计划哈希、确认令牌和过期时间。
+
+此步骤不会发送邮件。客户缺少模板使用的姓名或公司字段时，预览会失败，避免生成 `Hi ,` 等不自然内容。
+
+## 确认发送
+
+将 `smtp.example.json` 复制为 `smtp.json` 并填写发件配置。确认预览结果后，使用预览返回的值发送：
 
 ```bash
-cp ~/.trade-helper/config/smtp.example.json ~/.trade-helper/config/smtp.json
+uv run trade-helper email send \
+  --plan-id PREVIEW_PLAN_ID \
+  --confirmation-token PREVIEW_CONFIRMATION_TOKEN
 ```
 
-编辑 `~/.trade-helper/config/smtp.json` 后发送：
+每个客户独立记录 `pending`、`sending`、`sent` 或 `failed`。批量发送部分失败时，已成功记录不会重复发送，失败记录可以在修复配置后重试同一计划。
 
-```bash
-uv run python skills/sample-email-sender/scripts/send_sample_email.py send \
-  --sample-dir /path/to/sample-images \
-  --company "ABC Trading" \
-  --subject-template "Sample images for {company}" \
-  --body-template "Hi {first_name}, I am sharing the sample image package for {interested_products}. Please let me know if you would like specifications or a quotation."
-```
+## SMTP 环境变量
 
-## 4. 自进化提案
+除 `smtp.json` 外，也支持：
 
-新增需求不要直接改插件，先生成提案：
+- `SMTP_HOST`、`SMTP_PORT`
+- `SMTP_USERNAME`、`SMTP_PASSWORD`
+- `SMTP_FROM_EMAIL`、`SMTP_FROM_NAME`
+- `SMTP_REPLY_TO`、`SMTP_SENDER_COMPANY`
+- `SMTP_USE_TLS`、`SMTP_USE_SSL`
+
+不要把真实密码写入仓库。
+
+## 自进化提案
 
 ```bash
 uv run python scripts/evolve.py propose --request "支持从 CSV 批量导入客户"
 ```
 
-确认后再实施。
+提案只用于分类和评审。没有用户确认时，不修改插件、不迁移数据库，也不安装新的外部集成。

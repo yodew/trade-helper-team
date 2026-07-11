@@ -11,35 +11,36 @@ Send sample-image emails only to customers selected from the local `customer-inf
 
 ## Safety Rule
 
-Never send to arbitrary typed email addresses. Recipients must be selected from:
+Never send to arbitrary typed email addresses. Recipients must be selected from the shared customer database, normally:
 
-`skills/customer-info-manager/data/customers.sqlite`
+`~/.trade-helper/data/customers.sqlite`
 
 If the user gives a name, company, country, tag, product, or other criteria, query the customer database first and use only the matched customer records.
 
 ## Workflow
 
 1. Read `references/sending-guidelines.md`.
-2. Resolve customers from the customer database by id, email, company, name, country, tag, stage, priority, source, product, or keyword.
+2. Use `customer_search` to resolve customers by id, email, company, name, country, tag, stage, priority, source, product, or keyword.
 3. If a query returns multiple customers and the user did not clearly intend a batch send, preview the matches and ask for confirmation.
 4. Generate or accept an email template.
    - Prefer using the `sample-image-email` skill to draft the base English template when the user needs content generated from the image directory.
    - Ensure the template contains customer placeholders when sending to multiple customers.
-5. Run `scripts/send_sample_email.py preview` first unless the user explicitly asks to send immediately.
-6. Only run `send` after sender SMTP configuration is available and the user confirms the recipients/content.
+5. Always call `sample_email_preview`. It creates an immutable plan, safe ZIP, plan hash, and confirmation token without sending.
+6. Show recipients, subjects, body excerpts, attachment details, and skipped records to the user.
+7. Call `sample_email_send` only after a later user message explicitly confirms that preview. Pass the exact plan ID and confirmation token. Never infer confirmation from the request that created the preview.
 
 ## Script Usage
 
 Create a sample SMTP config file:
 
 ```bash
-python3 skills/sample-email-sender/scripts/send_sample_email.py config-template --output /private/tmp/smtp-config.json
+uv run trade-helper setup
 ```
 
 Preview a personalized batch:
 
 ```bash
-python3 skills/sample-email-sender/scripts/send_sample_email.py preview \
+uv run trade-helper email preview \
   --sample-dir /path/to/sample-images \
   --customer-id 1 \
   --subject-template "Sample options for {company}" \
@@ -49,7 +50,7 @@ python3 skills/sample-email-sender/scripts/send_sample_email.py preview \
 Preview by database filters:
 
 ```bash
-python3 skills/sample-email-sender/scripts/send_sample_email.py preview \
+uv run trade-helper email preview \
   --sample-dir /path/to/sample-images \
   --country USA \
   --tag "important customer" \
@@ -61,12 +62,10 @@ python3 skills/sample-email-sender/scripts/send_sample_email.py preview \
 Send after preview and confirmation:
 
 ```bash
-python3 skills/sample-email-sender/scripts/send_sample_email.py send \
+uv run trade-helper email send \
   --smtp-config /path/to/smtp-config.json \
-  --sample-dir /path/to/sample-images \
-  --customer-id 1 \
-  --subject-template "Kitchen storage samples for {company}" \
-  --body-template-file /path/to/email-body.txt
+  --plan-id PREVIEW_PLAN_ID \
+  --confirmation-token PREVIEW_CONFIRMATION_TOKEN
 ```
 
 ## Template Placeholders
@@ -92,7 +91,7 @@ Subject and body templates may use:
 - `{sender_company}`
 - `{sender_email}`
 
-Missing values render as an empty string. Keep templates natural when a field is blank.
+Unknown placeholders are rejected. If a template uses a missing identity field such as `{first_name}`, preview is rejected; use a neutral greeting or complete the customer record.
 
 ## Required Behavior
 
@@ -100,5 +99,7 @@ Missing values render as an empty string. Keep templates natural when a field is
 - For multiple customers, show each rendered subject and a short body excerpt.
 - Skip customers without an email address and report them.
 - Do not expose SMTP passwords in output.
+- Reject symbolic links, paths outside the selected sample directory, oversized batches, and oversized attachments.
+- Treat each recipient as an independent delivery and record sent/failed status immediately.
 - Record a `sample_email_sent` event in the customer database after successful sends unless the user disables event recording.
 - Do not attach individual image files separately when a ZIP has already been created.

@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "trade-helper": {
+      "command": "python3",
+      "args": [
+        "./scripts/run_mcp.py"
+      ],
+      "cwd": "."
+    }
+  }
+}

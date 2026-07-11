@@ -11,66 +11,66 @@ Maintain a local customer database for foreign-trade workflows. Parse the user's
 
 ## Data Storage
 
-The default database path is:
+The default database path is controlled by the shared plugin configuration and normally resolves to:
 
-`skills/customer-info-manager/data/customers.sqlite`
+`~/.trade-helper/data/customers.sqlite`
 
-The script creates this file on first use. Do not store customer data in `SKILL.md`; always use the SQLite script for persistent records.
+Do not store customer data in `SKILL.md`. Prefer the `customer_upsert`, `customer_search`, `customer_show`, and `customer_add_event` MCP tools. Use the CLI only when MCP is unavailable.
 
 ## Workflow
 
 1. Read `references/query-and-output-guidelines.md` before handling customer search or display tasks.
 2. Determine the user's intent:
-   - Record or update a customer: call `upsert`.
-   - Search or filter customers: call `search`.
-   - Show one customer in detail: call `show`.
-   - Add a follow-up, quotation, sample, inquiry, or note record: call `add-event`.
-   - List available tags: call `list-tags`.
+   - Record or update a customer: call `customer_upsert`.
+   - Search or filter customers: call `customer_search`.
+   - Show one customer in detail: call `customer_show`.
+   - Add a follow-up, quotation, sample, inquiry, or note record: call `customer_add_event`.
 3. For record/update requests, extract structured fields from the user's message. Preserve uncertainty in `notes`; do not invent missing information.
 4. Use stable identifiers for matching:
    - Prefer exact `email`.
    - Then exact `whatsapp` or `phone`.
    - Then `company + name`.
    - If the result is ambiguous, search first and ask the user to choose before updating.
-5. For queries, map natural-language filters to script flags. If the user says "important customers in Germany interested in packaging", search by country, tag/priority, and product/keyword where appropriate.
-6. Return the script's readable output directly, then add a short next-step suggestion only when useful.
+5. For company-only updates, allow the tool to update only when exactly one record has that company. If multiple contacts share the company, show the matches and ask for a customer ID.
+6. For queries, map natural-language filters to structured fields. If the user says "important customers in Germany interested in packaging", search by country, tag/priority, and product/keyword where appropriate.
+7. Render tool results in the readable format from the reference; do not dump raw JSON unless requested.
 
 ## Script Usage
 
 Initialize the database:
 
 ```bash
-python3 skills/customer-info-manager/scripts/customer_db.py init
+uv run trade-helper customer init
 ```
 
 Record or update a customer:
 
 ```bash
-python3 skills/customer-info-manager/scripts/customer_db.py upsert --data '{"name":"John Smith","company":"ABC Trading","email":"john@abc.com","country":"USA","tags":["new customer","potential customer"],"interested_products":"kitchen storage containers","notes":"Asked about retail packaging."}'
+uv run trade-helper customer upsert --data '{"name":"John Smith","company":"ABC Trading","email":"john@abc.com","country":"USA","tags":["new customer","potential customer"],"interested_products":"kitchen storage containers","notes":"Asked about retail packaging."}'
 ```
 
 Search customers:
 
 ```bash
-python3 skills/customer-info-manager/scripts/customer_db.py search --country USA --tag "important customer" --product "kitchen storage"
+uv run trade-helper customer search --country USA --tag "important customer" --product "kitchen storage"
 ```
 
 Show one customer:
 
 ```bash
-python3 skills/customer-info-manager/scripts/customer_db.py show --email john@abc.com
+uv run trade-helper customer show --email john@abc.com
 ```
 
 Add a customer event:
 
 ```bash
-python3 skills/customer-info-manager/scripts/customer_db.py add-event --email john@abc.com --type quotation --content "Sent quotation for 800ml and 1200ml containers." --next-follow-up-at 2026-07-12
+uv run trade-helper customer add-event --customer-id 1 --type quotation --content "Sent quotation for 800ml and 1200ml containers." --next-follow-up-at 2026-07-12
 ```
 
 List tags:
 
 ```bash
-python3 skills/customer-info-manager/scripts/customer_db.py list-tags
+uv run trade-helper customer list-tags
 ```
 
 ## Supported Customer Fields

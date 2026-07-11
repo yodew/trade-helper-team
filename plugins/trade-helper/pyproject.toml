@@ -1,12 +1,32 @@
 [project]
 name = "trade-helper"
-version = "0.1.0"
+version = "0.2.0"
 description = "Foreign trade assistant plugin tools for customer management and sample email sending."
 requires-python = ">=3.10"
-dependencies = []
+dependencies = [
+  "mcp>=1.12,<2",
+]
+
+[project.scripts]
+trade-helper = "trade_helper.cli:main"
+trade-helper-mcp = "trade_helper.mcp_server:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
 
 [tool.uv]
-package = false
+package = true
+
+[dependency-groups]
+dev = [
+  "pyyaml>=6.0,<7",
+  "pytest>=8.3,<9",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
 
 [tool.trade-helper]
 workspace_dir = "~/.trade-helper"

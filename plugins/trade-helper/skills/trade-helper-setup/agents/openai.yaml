@@ -1,0 +1,4 @@
+interface:
+  display_name: "Trade Helper Setup"
+  short_description: "Initialize Trade Helper for supported Agent clients"
+  default_prompt: "Use $trade-helper-setup to check and initialize Trade Helper for this Agent client."

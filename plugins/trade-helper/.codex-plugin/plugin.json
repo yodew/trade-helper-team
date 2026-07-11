@@ -1,6 +1,6 @@
 {
   "name": "trade-helper",
-  "version": "0.1.0",
+  "version": "0.2.0+codex.20260710072911",
   "description": "Foreign trade assistant for sample email drafting, customer management, and personalized sample email sending.",
   "author": {
     "name": "Trade Helper"
@@ -14,6 +14,7 @@
     "smtp"
   ],
   "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "Trade Helper",
     "shortDescription": "Manage trade customers and sample emails.",
