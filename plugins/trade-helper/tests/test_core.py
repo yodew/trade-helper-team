@@ -7,15 +7,16 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from trade_helper.attachments import AttachmentError, create_sample_zip
+from trade_helper.attachments import AttachmentError, collect_sample_attachments
 from trade_helper.config import config_path, ensure_workspace, load_config
 from trade_helper.database import AmbiguousCustomerError, CustomerDatabase
-from trade_helper.email_service import EmailPlanError, create_send_plan, send_plan
+from trade_helper.email_service import EmailPlanError, create_send_plan, get_send_plan, revise_send_plan, send_plan
 
 
 class FakeSMTP:
     fail_on: int | None = None
     sent_count = 0
+    last_message: object | None = None
 
     def __init__(self, **_: object) -> None:
         pass
@@ -32,8 +33,9 @@ class FakeSMTP:
     def login(self, *_: object) -> None:
         pass
 
-    def send_message(self, _: object) -> None:
+    def send_message(self, message: object) -> None:
         type(self).sent_count += 1
+        type(self).last_message = message
         if type(self).fail_on == type(self).sent_count:
             raise RuntimeError("simulated recipient failure")
 
@@ -92,7 +94,7 @@ class TradeHelperTestCase(unittest.TestCase):
         with self.assertRaises(AmbiguousCustomerError):
             self.db.upsert({"email": "john@example.test", "phone": "+1-222", "city": "Boston"})
 
-    def test_sample_zip_rejects_symbolic_links(self) -> None:
+    def test_sample_attachments_reject_symbolic_links(self) -> None:
         samples = self.sample_dir()
         outside = Path(self.temp.name) / "outside.jpg"
         outside.write_bytes(b"private")
@@ -102,7 +104,26 @@ class TradeHelperTestCase(unittest.TestCase):
         except OSError as exc:
             self.skipTest(f"symbolic links unavailable: {exc}")
         with self.assertRaises(AttachmentError):
-            create_sample_zip(samples, Path(self.temp.name) / "out")
+            collect_sample_attachments(samples, Path(self.temp.name) / "out")
+
+    def test_sample_images_are_attached_individually(self) -> None:
+        customer = self.db.upsert({"name": "John Smith", "company": "ABC", "email": "john@example.test"})
+        samples = self.sample_dir()
+        (samples / "second.png").write_bytes(b"second-image-content")
+        plan = create_send_plan(
+            sample_dir=samples,
+            subject_template="Samples for {company}",
+            body_template="Hi {first_name}, please review the samples.",
+            customer_ids=[customer["customer_id"]],
+        )
+        self.assertEqual(2, plan["attachment"]["file_count"])
+        self.assertNotIn("archive_bytes", plan["attachment"])
+        FakeSMTP.sent_count = 0
+        FakeSMTP.fail_on = None
+        with patch("trade_helper.email_service.smtplib.SMTP", FakeSMTP):
+            send_plan(plan["plan_id"], plan["confirmation_token"], self.smtp_config())
+        filenames = sorted(part.get_filename() for part in FakeSMTP.last_message.iter_attachments())
+        self.assertEqual(["sample.jpg", "second.png"], filenames)
 
     def test_preview_rejects_missing_identity_placeholder(self) -> None:
         customer = self.db.upsert({"company": "ABC Trading", "email": "buyer@example.test"})
@@ -124,6 +145,52 @@ class TradeHelperTestCase(unittest.TestCase):
         )
         with self.assertRaisesRegex(EmailPlanError, "Invalid confirmation token"):
             send_plan(plan["plan_id"], "wrong-token", self.smtp_config())
+
+    def test_preview_can_be_reloaded_with_current_token(self) -> None:
+        customer = self.db.upsert({"name": "John Smith", "company": "ABC", "email": "john@example.test"})
+        plan = create_send_plan(
+            sample_dir=self.sample_dir(), subject_template="Samples for {company}",
+            body_template="Hi {first_name}, please review.", customer_ids=[customer["customer_id"]],
+        )
+        loaded = get_send_plan(plan["plan_id"], plan["confirmation_token"])
+        self.assertEqual(plan["messages"], loaded["messages"])
+        self.assertEqual(plan["attachment"], loaded["attachment"])
+        with self.assertRaisesRegex(EmailPlanError, "Invalid confirmation token"):
+            get_send_plan(plan["plan_id"], "wrong-token")
+
+    def test_completed_plan_can_be_reloaded_for_card_restore(self) -> None:
+        customer = self.db.upsert({"name": "John Smith", "company": "ABC", "email": "john@example.test"})
+        plan = create_send_plan(
+            sample_dir=self.sample_dir(), subject_template="Samples for {company}",
+            body_template="Hi {first_name}, please review.", customer_ids=[customer["customer_id"]],
+        )
+        FakeSMTP.sent_count = 0
+        FakeSMTP.fail_on = None
+        with patch("trade_helper.email_service.smtplib.SMTP", FakeSMTP):
+            send_plan(plan["plan_id"], plan["confirmation_token"], self.smtp_config())
+        loaded = get_send_plan(plan["plan_id"], plan["confirmation_token"])
+        self.assertEqual("completed", loaded["status"])
+        self.assertEqual(1, loaded["counts"]["sent"])
+        self.assertTrue(loaded["completed_at"])
+
+    def test_revise_body_invalidates_old_token_and_preserves_attachments(self) -> None:
+        customer = self.db.upsert({"name": "John Smith", "company": "ABC", "email": "john@example.test"})
+        plan = create_send_plan(
+            sample_dir=self.sample_dir(),
+            subject_template="Samples for {company}",
+            body_template="Hi {first_name}, original body.",
+            customer_ids=[customer["customer_id"]],
+        )
+        revised = revise_send_plan(plan["plan_id"], body_template="Hi {first_name}, revised body.")
+        self.assertEqual(plan["attachment"], revised["attachment"])
+        self.assertEqual("Hi John, revised body.", revised["messages"][0]["body"])
+        with self.assertRaisesRegex(EmailPlanError, "Invalid confirmation token"):
+            send_plan(plan["plan_id"], plan["confirmation_token"], self.smtp_config())
+        FakeSMTP.sent_count = 0
+        FakeSMTP.fail_on = None
+        with patch("trade_helper.email_service.smtplib.SMTP", FakeSMTP):
+            result = send_plan(revised["plan_id"], revised["confirmation_token"], self.smtp_config())
+        self.assertEqual("completed", result["status"])
 
     def test_custom_customer_database_is_used_for_send_plan_lookup(self) -> None:
         custom = CustomerDatabase(Path(self.temp.name) / "custom" / "customers.sqlite")

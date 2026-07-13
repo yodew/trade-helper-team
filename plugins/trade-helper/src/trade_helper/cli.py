@@ -10,7 +10,8 @@ from typing import Any, Sequence
 
 from .config import config_path, configured_path, ensure_workspace, load_config, write_smtp_template
 from .database import CustomerDatabase, CustomerError
-from .email_service import EmailPlanError, create_send_plan, send_plan
+from .email_service import EmailPlanError, create_send_plan, revise_send_plan, send_plan
+from .smtp_setup import configure_email
 
 
 def _json(value: Any) -> str:
@@ -70,17 +71,22 @@ def command_setup(_: argparse.Namespace) -> None:
     database = CustomerDatabase(Path(str(config["customer_db"])))
     database.initialize()
     smtp_template = write_smtp_template()
-    print("Trade Helper workspace initialized.")
-    print(f"Workspace: {config['workspace_dir']}")
-    print(f"Config: {config_path()}")
-    print(f"Customer DB: {database.path}")
-    print(f"SMTP template: {smtp_template}")
+    print("外贸助手工作目录已初始化。")
+    print(f"工作目录：{config['workspace_dir']}")
+    print(f"统一配置：{config_path()}")
+    print(f"客户数据库：{database.path}")
+    print(f"邮箱配置示例：{smtp_template}")
+
+
+def command_configure(args: argparse.Namespace) -> None:
+    if args.configure_command == "email":
+        configure_email(test_connection=not args.skip_test)
 
 
 def command_healthcheck(_: argparse.Namespace) -> None:
     config = ensure_workspace()
     failures: list[str] = []
-    print(f"[{'OK' if sys.version_info >= (3, 10) else 'FAIL'}] Python {sys.version.split()[0]}")
+    print(f"[{'正常' if sys.version_info >= (3, 10) else '失败'}] Python {sys.version.split()[0]}")
     if sys.version_info < (3, 10):
         failures.append("Python 3.10+ is required")
     uv = shutil.which("uv")
@@ -94,7 +100,7 @@ def command_healthcheck(_: argparse.Namespace) -> None:
             *sorted((home / "AppData" / "Roaming" / "Python").glob("Python*/Scripts/uv.exe"), reverse=True),
         ]
         uv = next((str(path) for path in candidates if path.is_file()), None)
-    print(f"[{'OK' if uv else 'WARN'}] uv {uv or 'not found'}")
+    print(f"[{'正常' if uv else '提醒'}] uv：{uv or '未在 PATH 中找到（不影响已安装运行环境）'}")
     for key in ("workspace_dir", "outbox_dir", "logs_dir", "backups_dir"):
         path = Path(str(config[key])).expanduser()
         try:
@@ -104,22 +110,22 @@ def command_healthcheck(_: argparse.Namespace) -> None:
             probe.unlink()
         except OSError as exc:
             failures.append(f"{key}: {exc}")
-            print(f"[FAIL] {key}: {path}")
+            print(f"[失败] {key}：{path}")
         else:
-            print(f"[OK] {key}: {path}")
+            print(f"[正常] {key}：{path}")
     database = CustomerDatabase()
     try:
         database.initialize()
     except Exception as exc:
         failures.append(f"database: {exc}")
-        print(f"[FAIL] customer database: {exc}")
+        print(f"[失败] 客户数据库：{exc}")
     else:
-        print(f"[OK] customer database: {database.path}")
+        print(f"[正常] 客户数据库：{database.path}")
     smtp_path = configured_path("smtp_config")
-    print(f"[{'OK' if smtp_path.exists() else 'WARN'}] SMTP config: {smtp_path if smtp_path.exists() else 'not configured'}")
+    print(f"[{'正常' if smtp_path.exists() else '待配置'}] 发件邮箱：{smtp_path if smtp_path.exists() else '请运行 trade-helper configure email'}")
     if failures:
         raise SystemExit("Healthcheck failed: " + "; ".join(failures))
-    print("Healthcheck completed successfully.")
+    print("环境检查完成，可以使用外贸助手。")
 
 
 def command_customer(args: argparse.Namespace) -> None:
@@ -186,14 +192,28 @@ def command_email(args: argparse.Namespace) -> None:
         print(f"Plan hash: {plan['plan_hash']}")
         print(f"Confirmation token: {plan['confirmation_token']}")
         print(f"Expires at: {plan['expires_at']}")
-        print(f"Attachment ZIP: {plan['attachment']['path']}")
+        print(f"Image attachments: {plan['attachment']['file_count']} ({plan['attachment']['total_bytes']} bytes)")
+        for name in plan["attachment"]["files"]:
+            print(f"- {name}")
         print(f"Recipients ready: {len(plan['messages'])}")
         for index, message in enumerate(plan["messages"], start=1):
-            excerpt = " ".join(message["body"].split())[:220]
             print(f"\n{index}. #{message['customer_id']} {message.get('name') or 'Unnamed'} | {message.get('company') or 'No company'} | {message['email']}")
             print(f"   Subject: {message['subject']}")
-            print(f"   Body preview: {excerpt}")
+            body_preview = message["body"] if len(plan["messages"]) == 1 else " ".join(message["body"].split())[:220]
+            print(f"   Body preview: {body_preview}")
         print("\nNo email has been sent. Sending requires both the Plan ID and confirmation token shown above.")
+    elif args.email_command == "revise":
+        body = args.body_template or args.body_template_file.read_text(encoding="utf-8")
+        subject = args.subject_template
+        plan = revise_send_plan(args.plan_id, body_template=body, subject_template=subject, customer_db=args.customer_db)
+        print("Mode: revised preview")
+        print(f"Plan ID: {plan['plan_id']}")
+        print(f"Plan hash: {plan['plan_hash']}")
+        print(f"Confirmation token: {plan['confirmation_token']}")
+        for message in plan["messages"]:
+            print(f"\n{message['email']} | {message['subject']}")
+            print(message["body"])
+        print("\nThe previous confirmation token is no longer valid. No email has been sent.")
     elif args.email_command == "send":
         print(_json(send_plan(args.plan_id, args.confirmation_token, args.smtp_config, args.customer_db)))
 
@@ -209,6 +229,11 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("setup").set_defaults(handler=command_setup)
     commands.add_parser("healthcheck").set_defaults(handler=command_healthcheck)
+    configure = commands.add_parser("configure", help="配置外贸助手")
+    configure_commands = configure.add_subparsers(dest="configure_command", required=True)
+    configure_email_parser = configure_commands.add_parser("email", help="配置并测试发件邮箱")
+    configure_email_parser.add_argument("--skip-test", action="store_true", help="只保存配置，不测试连接")
+    configure.set_defaults(handler=command_configure)
 
     customer = commands.add_parser("customer")
     customer.add_argument("--db", type=Path)
@@ -249,6 +274,13 @@ def build_parser() -> argparse.ArgumentParser:
     bodies.add_argument("--body-template")
     bodies.add_argument("--body-template-file", type=Path)
     _add_filters(preview)
+    revise = email_commands.add_parser("revise")
+    revise.add_argument("--plan-id", required=True)
+    revise.add_argument("--customer-db", type=Path)
+    revise.add_argument("--subject-template")
+    revised_bodies = revise.add_mutually_exclusive_group(required=True)
+    revised_bodies.add_argument("--body-template")
+    revised_bodies.add_argument("--body-template-file", type=Path)
     send = email_commands.add_parser("send")
     send.add_argument("--plan-id", required=True)
     send.add_argument("--confirmation-token", required=True)

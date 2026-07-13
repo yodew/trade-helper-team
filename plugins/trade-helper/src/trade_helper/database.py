@@ -245,6 +245,39 @@ class CustomerDatabase:
                 raise CustomerError(f"Customer not found: {customer_id}")
             return self._enrich(conn, row, event_limit=5)
 
+    def update_fields(self, customer_id: int, changes: dict[str, Any], expected_updated_at: str = "") -> dict[str, Any]:
+        """Update a known customer by ID with optimistic concurrency protection."""
+        allowed = {
+            "name", "company", "email", "phone", "whatsapp", "country", "city",
+            "stage", "priority", "interested_products", "next_follow_up_at", "notes",
+        }
+        unknown = sorted(set(changes) - allowed)
+        if unknown:
+            raise CustomerError("Unsupported customer fields: " + ", ".join(unknown))
+        updates = {field: normalize(value) for field, value in changes.items() if field in allowed}
+        if not updates:
+            return self.get(customer_id)
+        if updates.get("email") and "@" not in str(updates["email"]):
+            raise CustomerError("Email address is invalid.")
+        timestamp = datetime.now().isoformat(sep=" ", timespec="microseconds")
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT updated_at FROM customers WHERE id=?", (customer_id,)).fetchone()
+            if not row:
+                raise CustomerError(f"Customer not found: {customer_id}")
+            if expected_updated_at and row["updated_at"] != expected_updated_at:
+                raise CustomerError("Customer record changed after the card was loaded. Refresh the card and try again.")
+            updates["updated_at"] = timestamp
+            try:
+                conn.execute(
+                    "UPDATE customers SET " + ", ".join(f"{field}=?" for field in updates) + " WHERE id=?",
+                    (*updates.values(), customer_id),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise CustomerError(f"Customer update conflicts with another record: {exc}") from exc
+            conn.commit()
+        return self.get(customer_id)
+
     def _enrich(self, conn: sqlite3.Connection, row: sqlite3.Row, event_limit: int = 1) -> dict[str, Any]:
         result = dict(row)
         result["tags"] = [r[0] for r in conn.execute(

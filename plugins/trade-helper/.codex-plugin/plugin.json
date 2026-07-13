@@ -1,6 +1,6 @@
 {
   "name": "trade-helper",
-  "version": "0.2.0+codex.20260710072911",
+  "version": "0.3.1+codex.20260713162514",
   "description": "Foreign trade assistant for sample email drafting, customer management, and personalized sample email sending.",
   "author": {
     "name": "Trade Helper"
@@ -9,6 +9,8 @@
   "keywords": [
     "foreign-trade",
     "customer-management",
+    "lead-research",
+    "prospecting",
     "email",
     "samples",
     "smtp"
@@ -18,7 +20,7 @@
   "interface": {
     "displayName": "Trade Helper",
     "shortDescription": "Manage trade customers and sample emails.",
-    "longDescription": "Trade Helper manages foreign-trade customer records, drafts professional English sample emails from image folders, and sends personalized sample emails with zipped attachments through user-configured SMTP.",
+    "longDescription": "Trade Helper discovers and verifies potential buyers from current public evidence, manages foreign-trade customer records, drafts professional English sample emails from image folders, and sends personalized sample emails with individually attached images through user-configured SMTP.",
     "developerName": "Trade Helper",
     "category": "Productivity",
     "capabilities": [
@@ -29,6 +31,7 @@
     ],
     "defaultPrompt": [
       "Record and search my foreign-trade customers.",
+      "Find and verify recent potential buyers for my product before I add them.",
       "Draft an English sample email from this image folder.",
       "Preview a sample email batch for selected customers."
     ]

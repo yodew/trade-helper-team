@@ -1,6 +1,6 @@
 {
   "name": "trade-helper",
-  "version": "0.2.0",
+  "version": "0.3.1",
   "description": "Foreign trade customer management and confirmed personalized sample-email sending.",
   "author": "Trade Helper",
   "license": "MIT",
@@ -23,7 +23,7 @@
   "interface": {
     "displayName": "Trade Helper",
     "shortDescription": "Manage trade customers and confirmed sample emails",
-    "longDescription": "Manage foreign-trade customers, create professional English sample emails, and send personalized ZIP attachments through a preview-and-confirm workflow.",
+    "longDescription": "Manage foreign-trade customers, create professional English sample emails, and send individual image attachments through a preview-and-confirm workflow.",
     "developerName": "Trade Helper"
   }
 }

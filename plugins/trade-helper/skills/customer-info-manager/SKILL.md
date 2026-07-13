@@ -15,15 +15,18 @@ The default database path is controlled by the shared plugin configuration and n
 
 `~/.trade-helper/data/customers.sqlite`
 
-Do not store customer data in `SKILL.md`. Prefer the `customer_upsert`, `customer_search`, `customer_show`, and `customer_add_event` MCP tools. Use the CLI only when MCP is unavailable.
+Do not store customer data in `SKILL.md`. Prefer the `customer_upsert`, `customer_search`, `customer_show`, `customer_update`, `show_customer_card`, and `customer_add_event` MCP tools. Use the CLI only when MCP is unavailable. Treat cards as progressive enhancement: every customer operation must remain available through ordinary tools and readable text when the host cannot render MCP Apps.
 
 ## Workflow
 
 1. Read `references/query-and-output-guidelines.md` before handling customer search or display tasks.
 2. Determine the user's intent:
    - Record or update a customer: call `customer_upsert`.
-   - Search or filter customers: call `customer_search`.
-   - Show one customer in detail: call `customer_show`.
+   - Look up or show exactly one customer by an exact email address or known customer ID: always call `show_customer_card` directly, even when the user does not say “card”. Do not call `customer_search` or `customer_show` first. UI-capable hosts render the card and other hosts receive the complete text fallback from the same call.
+   - Search, filter, or list potentially multiple customers: call `customer_search`.
+   - Show one customer as a card, or when the user says “客户卡片”, “卡片形式”, or “interactive card”: call `show_customer_card` directly with the exact email or known customer ID. Do not call `customer_search` or `customer_show` first.
+   - Show one customer in detail: call `customer_show`. UI-capable hosts render the card automatically; other hosts display its complete text fallback.
+   - Update customer fields: call `customer_update`; use `expected_updated_at` when the previously read record provides it.
    - Add a follow-up, quotation, sample, inquiry, or note record: call `customer_add_event`.
 3. For record/update requests, extract structured fields from the user's message. Preserve uncertainty in `notes`; do not invent missing information.
 4. Use stable identifiers for matching:
@@ -34,6 +37,10 @@ Do not store customer data in `SKILL.md`. Prefer the `customer_upsert`, `custome
 5. For company-only updates, allow the tool to update only when exactly one record has that company. If multiple contacts share the company, show the matches and ask for a customer ID.
 6. For queries, map natural-language filters to structured fields. If the user says "important customers in Germany interested in packaging", search by country, tag/priority, and product/keyword where appropriate.
 7. Render tool results in the readable format from the reference; do not dump raw JSON unless requested.
+
+Do not inspect plugin cache directories, search for versioned `SKILL.md` files, or run installation commands merely because a UI card did not render. First use the ordinary result returned by `show_customer_card`. Only route to `trade-helper-setup` when the MCP tool itself is unavailable or reports a runtime/dependency error.
+
+For a card request, the widget is the response. Do not restate the full customer record below it. If `show_customer_card` returns a one-line narration, keep any additional narration to one short sentence. Fall back to the readable text format only when the card tool is unavailable or the host does not render its UI resource.
 
 ## Script Usage
 

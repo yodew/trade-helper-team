@@ -1,6 +1,6 @@
 [project]
 name = "trade-helper"
-version = "0.2.0"
+version = "0.3.1"
 description = "Foreign trade assistant plugin tools for customer management and sample email sending."
 requires-python = ">=3.10"
 dependencies = [
@@ -10,6 +10,7 @@ dependencies = [
 [project.scripts]
 trade-helper = "trade_helper.cli:main"
 trade-helper-mcp = "trade_helper.mcp_server:main"
+trade-helper-card-app = "trade_helper.card_app:main"
 
 [build-system]
 requires = ["hatchling"]

@@ -1,4 +1,4 @@
 interface:
   display_name: "Sample Email Sender"
-  short_description: "Send personalized sample emails with zipped images"
+  short_description: "Send personalized sample emails with individual images"
   default_prompt: "Use $sample-email-sender to preview or send personalized sample-image emails to customers selected from the local customer database."

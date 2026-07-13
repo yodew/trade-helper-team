@@ -1,13 +1,15 @@
 ---
 name: sample-email-sender
-description: Preview and send personalized foreign-trade sample emails with a ZIP attachment built from a sample image directory. Use when the user asks to email sample photos, catalogs, product images, or sample files to one or more customers selected from the local customer-info-manager database, with manual sender SMTP configuration and per-customer personalized email content from a template.
+description: Preview and send personalized foreign-trade sample emails with each sample image added as an individual attachment. Use when the user asks to email sample photos, catalogs, product images, or sample files to one or more customers selected from the local customer-info-manager database, with manual sender SMTP configuration and per-customer personalized email content from a template.
 ---
 
 # Sample Email Sender
 
 ## Overview
 
-Send sample-image emails only to customers selected from the local `customer-info-manager` database. The skill packages a specified sample image directory into a ZIP attachment, personalizes the subject and body template for each customer, previews the batch, and sends through manually configured SMTP when explicitly requested.
+Send sample-image emails only to customers selected from the local `customer-info-manager` database. The skill adds each eligible file from the selected directory as a separate attachment, personalizes the subject and body template for each customer, previews the batch, and sends through manually configured SMTP when explicitly requested.
+
+The preview may render as an interactive card on MCP Apps-capable hosts. On all other desktop and CLI hosts, use the complete readable text returned by the same tools. Never require card support to revise, confirm, or send a plan.
 
 ## Safety Rule
 
@@ -25,9 +27,14 @@ If the user gives a name, company, country, tag, product, or other criteria, que
 4. Generate or accept an email template.
    - Prefer using the `sample-image-email` skill to draft the base English template when the user needs content generated from the image directory.
    - Ensure the template contains customer placeholders when sending to multiple customers.
-5. Always call `sample_email_preview`. It creates an immutable plan, safe ZIP, plan hash, and confirmation token without sending.
-6. Show recipients, subjects, body excerpts, attachment details, and skipped records to the user.
-7. Call `sample_email_send` only after a later user message explicitly confirms that preview. Pass the exact plan ID and confirmation token. Never infer confirmation from the request that created the preview.
+5. Always call `sample_email_preview`. It creates an immutable attachment manifest, plan hash, and confirmation token without sending.
+6. Show recipients, subjects, attachment details, and skipped records. Show the full body for a single recipient; use concise per-recipient excerpts for a batch.
+7. Before confirmation, if the user asks to change the body or subject, call `sample_email_revise` with the existing plan. It reuses the selected recipients and attachments, returns a refreshed preview, and invalidates the earlier confirmation token.
+8. Call `sample_email_send` only after a later user message explicitly confirms the latest preview. Pass the exact plan ID and confirmation token internally. Never infer confirmation from the request that created or revised the preview.
+
+Do not ask ordinary users to copy or manage plan IDs, hashes, or confirmation tokens. Keep these safety values internal and let the user confirm with natural language such as “确认发送”.
+
+When `sample_email_preview` or `sample_email_revise` returns an MCP App UI resource, the card is the preview. Do not also emit a `writing` block, `:::writing{variant="email"}`, a second editable email artifact, or a duplicate full-body preview below it. Add at most one short sentence stating that the email is not yet sent. Use the readable text fallback only when the host does not render the card.
 
 ## Script Usage
 
@@ -57,6 +64,14 @@ uv run trade-helper email preview \
   --product "kitchen storage" \
   --subject-template "Kitchen storage samples for {company}" \
   --body-template-file /path/to/email-body.txt
+```
+
+Revise the body without rebuilding recipients or attachments:
+
+```bash
+uv run trade-helper email revise \
+  --plan-id PREVIEW_PLAN_ID \
+  --body-template-file /path/to/revised-email-body.txt
 ```
 
 Send after preview and confirmation:
@@ -95,11 +110,12 @@ Unknown placeholders are rejected. If a template uses a missing identity field s
 
 ## Required Behavior
 
-- Always show the recipient count and attachment path in preview.
-- For multiple customers, show each rendered subject and a short body excerpt.
+- Always show the recipient count, image count, total size, and attachment filenames in preview.
+- For one customer, show the complete rendered body; for multiple customers, show each rendered subject and a short body excerpt.
+- Allow subject/body revision before sending and require confirmation of the latest revision.
 - Skip customers without an email address and report them.
 - Do not expose SMTP passwords in output.
 - Reject symbolic links, paths outside the selected sample directory, oversized batches, and oversized attachments.
 - Treat each recipient as an independent delivery and record sent/failed status immediately.
 - Record a `sample_email_sent` event in the customer database after successful sends unless the user disables event recording.
-- Do not attach individual image files separately when a ZIP has already been created.
+- Attach each eligible image separately; do not create a ZIP archive.

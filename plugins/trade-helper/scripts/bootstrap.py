@@ -10,18 +10,27 @@ import subprocess
 import sys
 from pathlib import Path
 
+from install import PIP_INDEXES, mirror_environment
+
 
 def install_uv() -> None:
-    command = [sys.executable, "-m", "pip", "install"]
-    if sys.prefix == sys.base_prefix:
-        command.append("--user")
-    command.append("uv")
-    subprocess.check_call(command)
+    errors: list[str] = []
+    for index in PIP_INDEXES:
+        command = [sys.executable, "-m", "pip", "install"]
+        if sys.prefix == sys.base_prefix:
+            command.append("--user")
+        command.extend(["--index-url", index, "uv"])
+        try:
+            subprocess.check_call(command, env=mirror_environment(index))
+            return
+        except subprocess.CalledProcessError as exc:
+            errors.append(f"{index}: {exc}")
+    raise SystemExit("uv 安装失败，已尝试清华、阿里云和官方源。\n" + "\n".join(errors))
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Check and optionally install Trade Helper runtime dependencies.")
-    parser.add_argument("--install-missing", action="store_true", help="Install missing dependencies after explicit user approval.")
+    parser = argparse.ArgumentParser(description="检查并安装外贸助手运行依赖。")
+    parser.add_argument("--install-missing", action="store_true", help="允许安装缺失依赖")
     args = parser.parse_args()
 
     missing: list[str] = []
@@ -35,18 +44,18 @@ def main() -> None:
         missing.append("uv")
 
     if not missing:
-        print("All bootstrap dependencies are available.")
+        print("运行依赖已准备完成。")
         return
 
-    print("Missing dependencies: " + ", ".join(missing))
+    print("缺少依赖：" + ", ".join(missing))
     if not args.install_missing:
-        print("No changes made. Re-run with --install-missing after user confirmation.")
-        print("Install plan: python -m pip install uv")
+        print("尚未修改系统。确认后请增加 --install-missing 重新运行。")
+        print("安装计划：通过清华、阿里云或官方 PyPI 安装 uv")
         return
 
     if "uv" in missing:
         install_uv()
-    print("Bootstrap dependency installation completed.")
+    print("运行依赖安装完成。")
 
 
 if __name__ == "__main__":

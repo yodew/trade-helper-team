@@ -20,7 +20,7 @@ class ClientManifestTestCase(unittest.TestCase):
             self.load("kimi.plugin.json"),
         ]
         self.assertEqual({"trade-helper"}, {manifest["name"] for manifest in manifests})
-        self.assertEqual({"0.2.0"}, {str(manifest["version"]).split("+", 1)[0] for manifest in manifests})
+        self.assertEqual({"0.3.1"}, {str(manifest["version"]).split("+", 1)[0] for manifest in manifests})
 
     def test_mcp_launchers_use_portable_python_bootstrap(self) -> None:
         shared = self.load(".mcp.json")["mcpServers"]["trade-helper"]
@@ -29,3 +29,7 @@ class ClientManifestTestCase(unittest.TestCase):
         for server in (shared, qwen, kimi):
             self.assertEqual("python3", server["command"])
             self.assertIn("run_mcp.py", server["args"][0])
+
+    def test_nontechnical_install_entrypoints_exist(self) -> None:
+        self.assertTrue((ROOT / "install.command").is_file())
+        self.assertTrue((ROOT / "install.ps1").is_file())

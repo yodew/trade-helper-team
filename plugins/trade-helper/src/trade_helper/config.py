@@ -61,7 +61,25 @@ def ensure_workspace() -> dict[str, Any]:
     path.parent.mkdir(parents=True, exist_ok=True)
     if not path.exists():
         path.write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        _restrict_private_file(path)
     return config
+
+
+def _restrict_private_file(path: Path) -> None:
+    """Limit private configuration access where POSIX permissions are available."""
+    try:
+        path.chmod(0o600)
+    except OSError:
+        pass
+
+
+def write_smtp_config(payload: dict[str, Any]) -> Path:
+    config = ensure_workspace()
+    path = Path(str(config["smtp_config"])).expanduser()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    _restrict_private_file(path)
+    return path
 
 
 def write_smtp_template(overwrite: bool = False) -> Path:

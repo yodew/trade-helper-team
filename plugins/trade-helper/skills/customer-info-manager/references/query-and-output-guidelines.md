@@ -55,6 +55,8 @@ If there are more than 10 matches, show the first 10 and say how many more exist
 
 ## Readable Single-Customer Format
 
+When the user explicitly asks for a customer card, use `show_customer_card` instead of this text format. The text format below is the fallback for clients that do not render the card UI.
+
 For exactly one detailed record, use:
 
 ```text

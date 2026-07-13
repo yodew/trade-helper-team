@@ -5,8 +5,8 @@
 - Always run a preview and wait for a separate explicit confirmation before sending. A request that asks to preview and send in one turn is still split at the confirmation boundary.
 - For multiple customers, personalize at least the greeting or first paragraph with customer-specific fields such as name, company, country, product interest, or prior requirements.
 - Use B2B-appropriate wording and avoid spam-prone language.
-- Keep the attachment name descriptive and modest, such as `sample-images-20260708.zip`.
-- Use one ZIP attachment for the sample directory.
+- Attach every eligible sample image separately with a clear filename.
+- Keep the total attachment size and file count within the configured limits.
 - Do not claim that wording alone guarantees inbox placement. Sender authentication, reputation, consent, cadence, and provider policies also affect delivery.
 
 ## Recipient Rules
@@ -24,6 +24,7 @@ Do not allow a free-form recipient list that bypasses the customer database.
 
 - Preview returns a plan ID, plan hash, confirmation token, expiry, attachment digest, and rendered messages.
 - Send must use the exact plan ID and confirmation token from that preview.
+- A subject/body revision reuses the attachment manifest, creates a new plan hash and confirmation token, and invalidates the old token.
 - If the attachment changes or the plan expires, create a new preview.
 - Record each recipient as pending, sending, sent, or failed so a partial SMTP failure can be retried safely.
 
@@ -79,6 +80,13 @@ After sending, summarize:
 
 - Sent count.
 - Skipped count and reason.
-- ZIP attachment path.
+- Image attachment count, total size, and filenames.
 - Customer IDs sent to.
 - Any SMTP or recipient failures.
+
+## Efficient Interaction
+
+- Keep plan IDs, hashes, and confirmation tokens internal; users should confirm in natural language.
+- Do not rescan or rebuild attachments for a text-only revision.
+- Show the full body for a single recipient so the user can edit it without requesting another detail view.
+- Do not ask for recipient confirmation twice when a database search returns exactly one unambiguous customer; the final send confirmation remains mandatory.

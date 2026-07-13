@@ -1,81 +1,76 @@
-# Trade Helper 使用说明
+# Trade Helper 使用与排障手册
 
-优先在对话中直接描述需求，Agent 会调用对应 Skill 和 MCP 工具。以下命令用于手动测试或故障排查。
+## 外贸员常用说法
 
-## 客户管理
+记录或更新客户：
 
-记录或补充客户：
-
-```bash
-uv run trade-helper customer upsert --data '{"name":"John Smith","company":"ABC Trading","email":"john@example.com","country":"USA","tags":["new customer","important customer"],"interested_products":"kitchen storage containers"}'
+```text
+记录客户：John Smith，ABC Trading，john@example.com，美国，标签：新客户、重要客户，对厨房收纳盒感兴趣
 ```
 
-系统按邮箱、WhatsApp、电话、姓名+公司匹配。仅提供公司名时，只有数据库中恰好存在一个同名公司记录才会更新；多条记录会要求使用客户 ID。
+```text
+给 ABC Trading 补充标签“意向客户”，下周三继续跟进报价
+```
 
-查询和筛选：
+查询客户：
+
+```text
+查询 ABC Trading 这个客户
+```
+
+```text
+列出美国的重要客户，筛选对厨房用品感兴趣且本月需要跟进的客户
+```
+
+生成并预览邮件：
+
+```text
+根据“桌面/sample-images”目录，为 ABC Trading 生成英文样品邮件并预览，不要发送
+```
+
+```text
+给标签为“意向客户”的客户分别生成个性化邮件，附件使用“下载/新品样品”，先让我确认
+```
+
+只有在核对收件人、主题、正文和附件后，才回复“确认发送”。
+
+预览后可以直接说“把正文第二段改为……”。系统会保留原收件人和图片附件，只更新邮件内容；修改前的确认信息会自动失效，必须以最新预览为准确认发送。
+
+## 邮箱配置
+
+在对话中输入“配置发件邮箱”，或在插件目录运行：
+
+```bash
+uv run trade-helper configure email
+```
+
+向导支持 QQ 邮箱、163 邮箱、腾讯企业邮箱、阿里企业邮箱、Gmail、Google Workspace、Outlook 和 Microsoft 365，也支持其他 SMTP 邮箱。向导会测试登录、限制配置文件权限，并在你明确同意后向自己的邮箱发送测试邮件。
+
+常见问题：
+
+- 登录失败：确认已开启 SMTP，并填写授权码或应用专用密码。
+- 连接超时：检查公司网络、防火墙或邮箱服务商状态。
+- Gmail/Outlook：通常需要开启两步验证后创建应用专用密码。
+- 企业邮箱：服务器地址可能由管理员定制，请以企业邮箱后台说明为准。
+
+## 环境检查
+
+在对话中输入“检查外贸助手”，或运行：
+
+```bash
+uv run trade-helper healthcheck
+```
+
+重新运行安装器会保留客户数据，并在修改客户端配置前建立带时间戳的备份。
+
+## 管理员手动测试
+
+以下命令仅用于开发和排障，普通用户无需使用。
 
 ```bash
 uv run trade-helper customer search --company "ABC Trading"
-uv run trade-helper customer search --country USA --tag "important customer"
-uv run trade-helper customer search --product "kitchen storage" --priority high
-uv run trade-helper customer search --query "retail packaging"
+uv run trade-helper customer search --country USA --tag "重要客户"
+uv run pytest
 ```
 
-查看详情和记录跟进：
-
-```bash
-uv run trade-helper customer show --customer-id 1
-uv run trade-helper customer add-event --customer-id 1 --type follow_up --content "Asked for updated packing details." --next-follow-up-at 2026-07-15
-```
-
-## 邮件预览
-
-先生成邮件内容，再创建发送计划：
-
-```bash
-uv run trade-helper email preview \
-  --sample-dir /path/to/sample-images \
-  --customer-id 1 \
-  --subject-template "Sample options for {company}" \
-  --body-template-file /path/to/email-body.txt
-```
-
-预览会输出：
-
-- 收件客户和个性化主题/正文摘要。
-- ZIP 路径、文件清单摘要和附件哈希。
-- 计划 ID、计划哈希、确认令牌和过期时间。
-
-此步骤不会发送邮件。客户缺少模板使用的姓名或公司字段时，预览会失败，避免生成 `Hi ,` 等不自然内容。
-
-## 确认发送
-
-将 `smtp.example.json` 复制为 `smtp.json` 并填写发件配置。确认预览结果后，使用预览返回的值发送：
-
-```bash
-uv run trade-helper email send \
-  --plan-id PREVIEW_PLAN_ID \
-  --confirmation-token PREVIEW_CONFIRMATION_TOKEN
-```
-
-每个客户独立记录 `pending`、`sending`、`sent` 或 `failed`。批量发送部分失败时，已成功记录不会重复发送，失败记录可以在修复配置后重试同一计划。
-
-## SMTP 环境变量
-
-除 `smtp.json` 外，也支持：
-
-- `SMTP_HOST`、`SMTP_PORT`
-- `SMTP_USERNAME`、`SMTP_PASSWORD`
-- `SMTP_FROM_EMAIL`、`SMTP_FROM_NAME`
-- `SMTP_REPLY_TO`、`SMTP_SENDER_COMPANY`
-- `SMTP_USE_TLS`、`SMTP_USE_SSL`
-
-不要把真实密码写入仓库。
-
-## 自进化提案
-
-```bash
-uv run python scripts/evolve.py propose --request "支持从 CSV 批量导入客户"
-```
-
-提案只用于分类和评审。没有用户确认时，不修改插件、不迁移数据库，也不安装新的外部集成。
+真实发送仍使用“预览计划 -> 明确确认 -> 发送”的安全流程。内部计划编号和确认令牌不应要求普通用户手动处理。
