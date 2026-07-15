@@ -304,8 +304,8 @@ def _codex_desktop_installed() -> bool:
 def ui_capability_messages(client: str) -> list[tuple[str, str]]:
     if client == "codex" and _codex_desktop_installed():
         return [
-            ("卡片就绪", "Codex Desktop：客户卡片和邮件预览卡片已通过资源验收，重启后生效。"),
-            ("Markdown 保底", "Codex CLI：不显示交互卡片时，自动显示完整客户资料和邮件预览。"),
+            ("卡片就绪", "Codex Desktop：客户列表、客户详情和邮件预览卡片已通过资源验收，重启后生效。"),
+            ("Markdown 保底", "Codex CLI：不显示交互卡片时，自动显示完整客户列表、客户资料和邮件预览。"),
         ]
     labels = {
         "codex": "Codex",
@@ -324,12 +324,13 @@ def _print_verification_report(payload: dict[str, Any], clients: list[str]) -> N
         "mcp_start": "MCP 启动与通信",
         "tools": f"全部 MCP 工具（{payload.get('tool_count', 0)} 个）",
         "customer_card_resource": "客户卡片资源",
+        "customer_list_resource": "客户列表卡片资源",
         "email_preview_resource": "邮件预览卡片资源",
         "tool_card_bindings": "工具与卡片绑定",
         "lead_skill": "潜在客户发现 Skill 及证据规范",
         "lead_ranking": "潜在客户去重与多维评分",
         "lead_contact_enrichment": "逐客户邮箱与联系方式补全",
-        "markdown_fallback": "客户资料与邮件预览 Markdown 降级",
+        "markdown_fallback": "客户列表、客户资料与邮件预览 Markdown 降级",
     }
     for key, label in labels.items():
         print(f"[正常] {label}" if payload.get("checks", {}).get(key) else f"[失败] {label}")

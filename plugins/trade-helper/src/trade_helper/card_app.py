@@ -314,18 +314,26 @@ def register_customer_card(server: FastMCP, database: CustomerDatabase) -> None:
         title="Show customer",
         description="Show one customer profile. UI-capable hosts render a card; all other hosts receive complete readable text.",
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
-        meta={"ui": {"resourceUri": CARD_URI, "visibility": ["model", "app"]}},
+        meta={"ui": {"resourceUri": CARD_URI, "visibility": ["model", "app"]}, "openai/widgetAccessible": True},
         structured_output=True,
     )
     def customer_show(customer_id: int) -> CallToolResult:
         return _card_result(database.get(customer_id))
 
-    @server.tool()
+    @server.tool(
+        title="Update customer",
+        annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False, destructiveHint=False, idempotentHint=False),
+        meta={"ui": {"visibility": ["model", "app"]}, "openai/widgetAccessible": True},
+    )
     def customer_update(customer_id: int, changes: dict[str, Any], expected_updated_at: str = "") -> dict[str, Any]:
         """Update selected customer fields with optional optimistic concurrency protection."""
         return database.update_fields(customer_id, changes, expected_updated_at)
 
-    @server.tool()
+    @server.tool(
+        title="Add customer event",
+        annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False, destructiveHint=False, idempotentHint=False),
+        meta={"ui": {"visibility": ["model", "app"]}, "openai/widgetAccessible": True},
+    )
     def customer_add_event(customer_id: int, event_type: str, content: str, event_at: str = "", next_follow_up_at: str = "") -> dict[str, Any]:
         """Record an inquiry, quotation, sample, follow-up, shipment, complaint, or other customer event."""
         return database.add_event(customer_id, event_type, content, event_at or None, next_follow_up_at or None)
@@ -334,7 +342,7 @@ def register_customer_card(server: FastMCP, database: CustomerDatabase) -> None:
         title="Show customer card",
         description="Find exactly one CRM customer and display an interactive customer card.",
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
-        meta={"ui": {"resourceUri": CARD_URI, "visibility": ["model", "app"]}},
+        meta={"ui": {"resourceUri": CARD_URI, "visibility": ["model", "app"]}, "openai/widgetAccessible": True},
         structured_output=True,
     )
     def show_customer_card(customer_id: int = 0, email: str = "") -> CallToolResult:
@@ -351,13 +359,15 @@ def register_customer_card(server: FastMCP, database: CustomerDatabase) -> None:
         title="Refresh customer card",
         description="Refresh a customer card from the authoritative CRM database.",
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
-        meta={"ui": {"resourceUri": CARD_URI, "visibility": ["app"]}},
+        meta={"ui": {"resourceUri": CARD_URI, "visibility": ["app"]}, "openai/widgetAccessible": True},
         structured_output=True,
     )
     def refresh_customer_card(customer_id: int) -> CallToolResult:
         return _card_result(database.get(customer_id))
 
 def create_card_server(customer_db: Path | None = None) -> FastMCP:
+    from .customer_list_app import register_customer_list
+
     database = CustomerDatabase(customer_db)
     server = FastMCP(
         "trade-helper-customer-card",
@@ -368,6 +378,7 @@ def create_card_server(customer_db: Path | None = None) -> FastMCP:
         json_response=True,
     )
     register_customer_card(server, database)
+    register_customer_list(server, database)
 
     return server
 

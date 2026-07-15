@@ -21,9 +21,9 @@ Default to Chinese unless the user asks for another language. Hide implementatio
 3. Let the installer finish its mandatory post-install verification. It must start the MCP server over stdio and verify all of the following before reporting success:
 
    - the complete MCP tool set is present;
-   - the customer-card and email-preview resources load with `text/html;profile=mcp-app`;
+   - the customer-list, customer-card, and email-preview resources load with `text/html;profile=mcp-app`;
    - card-enabled tools point to the expected UI resources;
-   - both customer details and email previews have complete readable Markdown fallback content;
+   - customer lists, customer details, and email previews have complete readable Markdown fallback content;
    - every selected client has a valid `trade-helper` MCP registration that uses the managed runtime.
 
 4. Run the health check in the managed project environment if diagnosing an existing installation. Do not ask the user to execute shell commands when tools are available:
@@ -32,7 +32,7 @@ Default to Chinese unless the user asks for another language. Hide implementatio
    uv run --project PLUGIN_ROOT trade-helper healthcheck
    ```
 
-5. Read the installer's display-compatibility report. For Codex Desktop, say that cards are ready only when both UI resources passed verification. For Codex CLI and clients whose MCP Apps renderer cannot be verified, explicitly tell the user that complete Markdown output is active. Do not describe Markdown mode as a feature failure.
+5. Read the installer's display-compatibility report. For Codex Desktop, say that cards are ready only when all three UI resources passed verification. For Codex CLI and clients whose MCP Apps renderer cannot be verified, explicitly tell the user that complete Markdown output is active. Do not describe Markdown mode as a feature failure.
 6. If email is not configured, ask whether to start the guided setup. After confirmation run `trade-helper configure email` in the managed environment.
 7. Never repeat, log, or expose the SMTP password. Tell the user to enter an authorization code or app password, not the normal web-login password.
 8. Finish with a short first-use checklist: add one customer, search it, preview an email, then optionally send a test email to an authorized address.

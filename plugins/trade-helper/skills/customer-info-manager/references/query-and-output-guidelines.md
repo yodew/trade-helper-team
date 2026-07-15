@@ -35,6 +35,8 @@ If the user gives a new fact for an existing customer, update the structured fie
 
 ## Readable Multi-Result Format
 
+For user-visible searches and lists, call `show_customer_list`. Its UI card handles keyword search, structured filters, pagination, and opening a customer detail view without additional model turns. Use the format below only for clients that do not render the list card. Keep `customer_search` for internal workflow lookups where a visible list would be unnecessary.
+
 For 2 or more matches, use:
 
 ```text

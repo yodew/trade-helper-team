@@ -17,6 +17,31 @@ CUSTOMER_FIELDS = (
 )
 APPEND_FIELDS = {"interested_products", "packaging_requirements", "certification_requirements", "notes"}
 SEARCH_FIELDS = set(CUSTOMER_FIELDS) - {"interested_products", "packaging_requirements", "certification_requirements"}
+COUNTRY_FILTER_GROUPS = (
+    {"美国", "美國", "usa", "us", "u.s.", "u.s.a.", "united states", "united states of america", "america"},
+    {"英国", "英國", "uk", "u.k.", "united kingdom", "great britain", "britain"},
+    {"德国", "德國", "germany", "deutschland"},
+    {"法国", "法國", "france"},
+    {"加拿大", "canada"},
+    {"澳大利亚", "澳大利亞", "澳洲", "australia"},
+    {"日本", "japan"},
+    {"韩国", "韓國", "south korea", "korea", "republic of korea"},
+)
+FILTER_VALUE_ALIASES = {
+    "stage": {
+        "潜在客户": "potential customer", "潛在客戶": "potential customer",
+        "新客户": "new customer", "新客戶": "new customer",
+        "待跟进": "follow-up needed", "待跟進": "follow-up needed",
+        "已报价": "quoted", "已報價": "quoted",
+        "样品阶段": "sample sent", "樣品階段": "sample sent", "已寄样": "sample sent", "已寄樣": "sample sent",
+        "已成交": "customer", "沉默客户": "inactive", "沉默客戶": "inactive",
+    },
+    "priority": {
+        "高": "high", "高优先级": "high", "高優先級": "high",
+        "中": "medium", "中优先级": "medium", "中優先級": "medium",
+        "低": "low", "低优先级": "low", "低優先級": "low",
+    },
+}
 
 
 class CustomerError(ValueError):
@@ -65,6 +90,17 @@ def append_unique(existing: str | None, incoming: str | None) -> str | None:
     if incoming.casefold() not in seen:
         parts.append(incoming)
     return " | ".join(parts)
+
+
+def filter_terms(field: str, value: str) -> list[str]:
+    """Expand common UI filter aliases while keeping unknown values unchanged."""
+    if field == "country":
+        folded = value.casefold()
+        for group in COUNTRY_FILTER_GROUPS:
+            if folded in {item.casefold() for item in group}:
+                return sorted(group, key=str.casefold)
+    alias = FILTER_VALUE_ALIASES.get(field, {}).get(value)
+    return [alias or value]
 
 
 class CustomerDatabase:
@@ -300,11 +336,14 @@ class CustomerDatabase:
             value = normalize(raw)
             if not value or field not in set(CUSTOMER_FIELDS):
                 continue
-            where.append(f"lower(c.{field}) LIKE lower(?)")
-            params.append(f"%{value}%")
+            terms = filter_terms(field, value)
+            exact = field in {"stage", "priority"} or (field == "country" and len(terms) > 1)
+            operator = f"lower(trim(c.{field})) = lower(?)" if exact else f"lower(c.{field}) LIKE lower(?)"
+            where.append("(" + " OR ".join(operator for _ in terms) + ")")
+            params.extend(terms if exact else (f"%{term}%" for term in terms))
         for tag in split_tags(filters.get("tags") or filters.get("tag")):
-            where.append("EXISTS (SELECT 1 FROM customer_tags t WHERE t.customer_id=c.id AND lower(t.tag)=lower(?))")
-            params.append(tag)
+            where.append("EXISTS (SELECT 1 FROM customer_tags t WHERE t.customer_id=c.id AND lower(t.tag) LIKE lower(?))")
+            params.append(f"%{tag}%")
         query = normalize(filters.get("query"))
         if query:
             fields = ["name", "company", "email", "phone", "whatsapp", "country", "city", "source", "stage", "priority", "interested_products", "notes"]

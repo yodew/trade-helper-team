@@ -72,7 +72,7 @@ class SetupTestCase(unittest.TestCase):
         with patch.object(INSTALLER, "_codex_desktop_installed", return_value=True):
             messages = INSTALLER.ui_capability_messages("codex")
         self.assertEqual("卡片就绪", messages[0][0])
-        self.assertIn("客户卡片和邮件预览卡片", messages[0][1])
+        self.assertIn("客户列表、客户详情和邮件预览卡片", messages[0][1])
         self.assertEqual("Markdown 保底", messages[1][0])
 
     def test_non_ui_client_reports_markdown_fallback(self) -> None:

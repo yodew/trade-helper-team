@@ -16,6 +16,8 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 from trade_helper.card_app import CARD_MIME_TYPE, CARD_URI, _card_result
+from trade_helper.customer_list_app import CUSTOMER_LIST_MIME_TYPE, CUSTOMER_LIST_URI, _list_result
+from trade_helper.database import CustomerDatabase
 from trade_helper.email_card_app import EMAIL_PREVIEW_MIME_TYPE, EMAIL_PREVIEW_URI, _preview_result
 
 
@@ -27,6 +29,8 @@ EXPECTED_TOOLS = {
     "customer_add_event",
     "show_customer_card",
     "refresh_customer_card",
+    "show_customer_list",
+    "refresh_customer_list",
     "sample_email_preview",
     "sample_email_revise",
     "sample_email_get_preview",
@@ -37,10 +41,23 @@ TOOL_RESOURCES = {
     "customer_show": CARD_URI,
     "show_customer_card": CARD_URI,
     "refresh_customer_card": CARD_URI,
+    "show_customer_list": CUSTOMER_LIST_URI,
+    "refresh_customer_list": CUSTOMER_LIST_URI,
     "sample_email_preview": EMAIL_PREVIEW_URI,
     "sample_email_revise": EMAIL_PREVIEW_URI,
     "sample_email_get_preview": EMAIL_PREVIEW_URI,
     "sample_email_send": EMAIL_PREVIEW_URI,
+}
+APP_CALLABLE_TOOLS = {
+    "customer_update",
+    "customer_add_event",
+    "show_customer_card",
+    "refresh_customer_card",
+    "show_customer_list",
+    "refresh_customer_list",
+    "sample_email_revise",
+    "sample_email_get_preview",
+    "sample_email_send",
 }
 
 
@@ -67,6 +84,17 @@ def _markdown_fallback_check() -> tuple[bool, list[str]]:
     for expected in ("安装测试客户", "install-check@example.test", "Sample products", "下次跟进"):
         if expected not in customer_text:
             errors.append(f"客户 Markdown 输出缺少：{expected}")
+
+    with tempfile.TemporaryDirectory(prefix="trade-helper-list-fallback-") as home:
+        database = CustomerDatabase(Path(home) / "customers.sqlite")
+        database.upsert(customer)
+        list_result = _list_result(database, {"country": "China"})
+    list_text = list_result.content[0].text
+    if not list_text.startswith("## ") or "\n1. **" not in list_text:
+        errors.append("客户列表降级输出不是可读的 Markdown 结构")
+    for expected in ("客户列表", "安装测试客户", "install-check@example.test", "下次跟进"):
+        if expected not in list_text:
+            errors.append(f"客户列表 Markdown 输出缺少：{expected}")
 
     plan = {
         "plan_id": "install-check-plan",
@@ -103,6 +131,7 @@ async def _probe_server() -> dict[str, Any]:
         "mcp_start": False,
         "tools": False,
         "customer_card_resource": False,
+        "customer_list_resource": False,
         "email_preview_resource": False,
         "tool_card_bindings": False,
         "lead_skill": False,
@@ -163,10 +192,18 @@ async def _probe_server() -> dict[str, Any]:
                         if actual_uri != expected_uri:
                             bindings_ok = False
                             errors.append(f"{tool_name} 未绑定预期卡片资源")
+                    for tool_name in APP_CALLABLE_TOOLS:
+                        tool = tools.get(tool_name)
+                        meta = tool.meta or {} if tool else {}
+                        visibility = (meta.get("ui") or {}).get("visibility") or []
+                        if "app" not in visibility:
+                            bindings_ok = False
+                            errors.append(f"{tool_name} 未开放给卡片内部调用")
                     checks["tool_card_bindings"] = bindings_ok
 
                     for uri, mime_type, check_key, required_text in (
                         (CARD_URI, CARD_MIME_TYPE, "customer_card_resource", "window.openai"),
+                        (CUSTOMER_LIST_URI, CUSTOMER_LIST_MIME_TYPE, "customer_list_resource", "搜索客户、公司或邮箱"),
                         (EMAIL_PREVIEW_URI, EMAIL_PREVIEW_MIME_TYPE, "email_preview_resource", "重新编辑正文"),
                     ):
                         resource = resources.get(uri)

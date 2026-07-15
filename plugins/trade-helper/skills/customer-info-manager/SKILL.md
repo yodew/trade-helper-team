@@ -15,7 +15,7 @@ The default database path is controlled by the shared plugin configuration and n
 
 `~/.trade-helper/data/customers.sqlite`
 
-Do not store customer data in `SKILL.md`. Prefer the `customer_upsert`, `customer_search`, `customer_show`, `customer_update`, `show_customer_card`, and `customer_add_event` MCP tools. Use the CLI only when MCP is unavailable. Treat cards as progressive enhancement: every customer operation must remain available through ordinary tools and readable text when the host cannot render MCP Apps.
+Do not store customer data in `SKILL.md`. Prefer the `customer_upsert`, `customer_search`, `show_customer_list`, `customer_show`, `customer_update`, `show_customer_card`, and `customer_add_event` MCP tools. Use the CLI only when MCP is unavailable. Treat cards as progressive enhancement: every customer operation must remain available through ordinary tools and readable text when the host cannot render MCP Apps.
 
 ## Workflow
 
@@ -23,7 +23,8 @@ Do not store customer data in `SKILL.md`. Prefer the `customer_upsert`, `custome
 2. Determine the user's intent:
    - Record or update a customer: call `customer_upsert`.
    - Look up or show exactly one customer by an exact email address or known customer ID: always call `show_customer_card` directly, even when the user does not say “card”. Do not call `customer_search` or `customer_show` first. UI-capable hosts render the card and other hosts receive the complete text fallback from the same call.
-   - Search, filter, or list potentially multiple customers: call `customer_search`.
+   - Search, filter, or list potentially multiple customers for the user to review: call `show_customer_list` directly. UI-capable hosts render search, filters, paging, and detail access inside the card; other hosts receive the same result as readable Markdown.
+   - Search customers as an internal step for another workflow, such as resolving email recipients: call the headless `customer_search` tool so no list card interrupts the workflow.
    - Show one customer as a card, or when the user says “客户卡片”, “卡片形式”, or “interactive card”: call `show_customer_card` directly with the exact email or known customer ID. Do not call `customer_search` or `customer_show` first.
    - Show one customer in detail: call `customer_show`. UI-capable hosts render the card automatically; other hosts display its complete text fallback.
    - Update customer fields: call `customer_update`; use `expected_updated_at` when the previously read record provides it.
@@ -40,7 +41,7 @@ Do not store customer data in `SKILL.md`. Prefer the `customer_upsert`, `custome
 
 Do not inspect plugin cache directories, search for versioned `SKILL.md` files, or run installation commands merely because a UI card did not render. First use the ordinary result returned by `show_customer_card`. Only route to `trade-helper-setup` when the MCP tool itself is unavailable or reports a runtime/dependency error.
 
-For a card request, the widget is the response. Do not restate the full customer record below it. If `show_customer_card` returns a one-line narration, keep any additional narration to one short sentence. Fall back to the readable text format only when the card tool is unavailable or the host does not render its UI resource.
+For a list or card request, the widget is the response. Do not restate the full customer list or customer record below it. If `show_customer_list` or `show_customer_card` returns a one-line narration, keep any additional narration to one short sentence. Fall back to the readable text format only when the card tool is unavailable or the host does not render its UI resource.
 
 ## Script Usage
 
