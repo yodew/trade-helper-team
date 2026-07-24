@@ -10,11 +10,16 @@ Default to Chinese unless the user asks for another language. Hide implementatio
 ## Workflow
 
 1. Identify the current client automatically when possible.
+   If the user supplied the raw `INSTALL-AGENT.md` URL or `https://github.com/yodew/trade-helper`, follow the repository-root `INSTALL-AGENT.md`. Clone or update the repository in `~/.trade-helper/source` yourself; do not ask the user to perform repository or terminal steps when Agent tools are available.
 2. From the plugin root, run the installer. It uses mainland-China mirrors by default:
 
    ```bash
-   python3 scripts/install.py --client CLIENT --install-missing
+   python3 scripts/install.py --client CLIENT --install-missing --json
    ```
+
+   Prefer JSON mode for every non-interactive Agent run. Read only the final JSON object on stdout; process logs are on stderr. Decide the next step from `status`, `errors[].code`, and `next_action`, not by parsing translated human-readable logs. The stable top-level fields are `status`, `version`, `clients`, `runtime`, `registration`, `verification`, `warnings`, `errors`, and `next_action`.
+
+   The installer automatically distinguishes a complete source/release tree from an already-installed Codex plugin cache. In the cache case it must reuse the installed plugin, initialize the managed runtime, and register MCP without requiring a marketplace file beside the cached plugin.
 
    For Codex, this step must complete both native plugin installation and explicit `trade-helper` MCP registration. A loaded Skill is not proof that MCP tools are registered.
 
@@ -29,7 +34,7 @@ Default to Chinese unless the user asks for another language. Hide implementatio
 4. Run the health check in the managed project environment if diagnosing an existing installation. Do not ask the user to execute shell commands when tools are available:
 
    ```bash
-   uv run --project PLUGIN_ROOT trade-helper healthcheck
+   uv run --no-sync --project PLUGIN_ROOT trade-helper healthcheck --json
    ```
 
 5. Read the installer's display-compatibility report. For Codex Desktop, say that cards are ready only when all three UI resources passed verification. For Codex CLI and clients whose MCP Apps renderer cannot be verified, explicitly tell the user that complete Markdown output is active. Do not describe Markdown mode as a feature failure.

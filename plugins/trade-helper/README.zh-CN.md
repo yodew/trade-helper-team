@@ -12,6 +12,45 @@ Trade Helper 是面向外贸人员的本地外贸助手，支持 Codex、Claude 
 
 ## 普通用户安装
 
+### 把安装文档发给 Agent（首选）
+
+把下面这句话直接发给 Agent：
+
+```text
+请按照以下文档安装并配置 Trade Helper：
+https://raw.githubusercontent.com/yodew/trade-helper/refs/heads/main/INSTALL-AGENT.md
+```
+
+raw 链接会把完整安装协议直接交给 Agent。Agent 会自行克隆到稳定目录、识别当前客户端、运行 JSON 安装器并完成 MCP、卡片资源和 Markdown 验收。普通用户不需要先克隆仓库或执行终端命令。
+
+只发送仓库首页地址 `https://github.com/yodew/trade-helper` 也受支持，但需要 Agent 主动发现安装文档，因此作为备用方式。
+
+### 直接从 GitHub 安装
+
+macOS 或 Linux：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/yodew/trade-helper/main/install-from-github.sh | sh
+```
+
+Windows PowerShell：
+
+```powershell
+irm https://raw.githubusercontent.com/yodew/trade-helper/main/install-from-github.ps1 | iex
+```
+
+安装器会把仓库保存在 `~/.trade-helper/source`，然后完成客户端注册和全量验收。重复运行会从同一 GitHub 仓库获取最新版本。可通过 `TRADE_HELPER_REF` 固定分支或标签，通过 `TRADE_HELPER_REPO_URL` 使用自建镜像。
+
+### 直接让 AI 安装
+
+在 Agent 中打开解压后的 Trade Helper 文件夹，直接输入：
+
+```text
+请自动安装并验收外贸助手
+```
+
+仓库根目录和插件目录都包含 Agent 可自动读取的 `AGENTS.md`。插件安装后，Agent 还会通过 `skills/trade-helper-setup/SKILL.md` 完成运行环境、MCP 注册和安装后验收。普通用户无需查找或执行技术命令；邮箱授权码仍只在明确同意后通过配置向导输入。
+
 ### macOS
 
 1. 解压插件。
@@ -44,6 +83,20 @@ python3 scripts/install.py --client codex --install-missing --configure-email
 ```
 
 增加 `--all` 可配置全部五个客户端；增加 `--dry-run` 只查看操作计划。
+
+Agent 自动安装时使用结构化模式：
+
+```bash
+python3 scripts/install.py --client codex --install-missing --json
+```
+
+结构化模式只在标准输出返回一个最终 JSON 对象，安装日志进入标准错误。Agent 应读取 `status`、`errors[].code` 和 `next_action`，不要解析中文日志。状态包括 `planned`、`needs_restart`、`needs_email_setup` 和 `failed`；安装后的健康检查还会返回 `installed`：
+
+```bash
+uv run --no-sync --project . trade-helper healthcheck --json
+```
+
+固定顶层字段为 `status`、`version`、`clients`、`runtime`、`registration`、`verification`、`warnings`、`errors`、`next_action`。错误始终返回非零退出码，并带稳定错误码；JSON 不包含邮箱密码、客户数据库内容或邮件确认令牌。普通用户仍可省略 `--json`，继续使用原有中文提示。
 
 安装器会在结束前自动完成全量验收，无需用户理解或手动检查技术配置：
 
@@ -107,4 +160,4 @@ python3 scripts/install.py --client codex --install-missing --configure-email
 - 应使用 SMTP 授权码或应用专用密码，不要使用邮箱网页登录密码。
 - 插件无法保证邮件进入收件箱。企业域名仍应正确配置 SPF、DKIM 和 DMARC，并控制发送频率。
 
-开发、手动测试和故障排查说明见 [USAGE.zh-CN.md](USAGE.zh-CN.md)。
+后续版本的固定任务顺序和验收标准见 [ROADMAP.zh-CN.md](ROADMAP.zh-CN.md)。开发、手动测试和故障排查说明见 [USAGE.zh-CN.md](USAGE.zh-CN.md)。

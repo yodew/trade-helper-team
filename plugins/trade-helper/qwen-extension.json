@@ -1,6 +1,6 @@
 {
   "name": "trade-helper",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "skills": "skills",
   "mcpServers": {
     "trade-helper": {

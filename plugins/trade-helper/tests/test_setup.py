@@ -3,12 +3,17 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import shutil
 import stat
+import subprocess
+import sys
 import tempfile
 import unittest
+from argparse import Namespace
 from pathlib import Path
 from unittest.mock import patch
 
+from trade_helper.cli import healthcheck_result
 from trade_helper.config import configured_path
 from trade_helper.smtp_setup import PROVIDERS, configure_email
 
@@ -35,6 +40,29 @@ class SetupTestCase(unittest.TestCase):
         self.assertIn("registry.npmmirror.com", env["UV_PYTHON_INSTALL_MIRROR"])
         self.assertTrue(env["UV_PROJECT_ENVIRONMENT"].endswith("runtime"))
 
+    def test_runtime_install_is_not_editable(self) -> None:
+        with patch.object(INSTALLER.subprocess, "check_call") as check_call:
+            INSTALLER.run_setup("uv", dry_run=False)
+        sync_command = check_call.call_args_list[0].args[0]
+        self.assertIn("--no-editable", sync_command)
+        for call in check_call.call_args_list[1:]:
+            self.assertIn("--no-sync", call.args[0])
+
+    def test_skill_install_copies_files_to_a_stable_location(self) -> None:
+        source_root = Path(self.temp.name) / "download" / "trade-helper"
+        source_skill = source_root / "skills" / "example-skill"
+        source_skill.mkdir(parents=True)
+        (source_skill / "SKILL.md").write_text("# Stable skill\n", encoding="utf-8")
+        installed_skills = Path(self.temp.name) / "client" / "skills"
+
+        with patch.object(INSTALLER, "PLUGIN_ROOT", source_root):
+            INSTALLER._install_skills(installed_skills, dry_run=False)
+
+        installed = installed_skills / "example-skill"
+        self.assertFalse(installed.is_symlink())
+        shutil.rmtree(source_root)
+        self.assertEqual("# Stable skill\n", (installed / "SKILL.md").read_text(encoding="utf-8"))
+
     def test_codex_mcp_registration_uses_stable_runtime(self) -> None:
         with (
             patch.object(INSTALLER.subprocess, "run") as run,
@@ -53,6 +81,196 @@ class SetupTestCase(unittest.TestCase):
     def test_codex_finder_supports_desktop_bundled_binary(self) -> None:
         with patch.object(INSTALLER.shutil, "which", return_value=None), patch.object(INSTALLER.Path, "is_file", return_value=True):
             self.assertEqual("/Applications/ChatGPT.app/Contents/Resources/codex", INSTALLER._find_codex())
+
+    def test_codex_plugin_detection_uses_json_output(self) -> None:
+        payload = {"installed": [{"name": "trade-helper", "installed": True, "enabled": True}]}
+        result = INSTALLER.subprocess.CompletedProcess([], 0, stdout=json.dumps(payload), stderr="")
+        with patch.object(INSTALLER.subprocess, "run", return_value=result):
+            self.assertTrue(INSTALLER._codex_plugin_installed("codex"))
+
+    def test_codex_plugin_detection_rejects_disabled_plugin(self) -> None:
+        payload = {"installed": [{"name": "trade-helper", "installed": True, "enabled": False}]}
+        result = INSTALLER.subprocess.CompletedProcess([], 0, stdout=json.dumps(payload), stderr="")
+        with patch.object(INSTALLER.subprocess, "run", return_value=result):
+            self.assertFalse(INSTALLER._codex_plugin_installed("codex"))
+
+    def test_codex_cache_install_reuses_existing_plugin_without_marketplace(self) -> None:
+        cached_root = Path(self.temp.name) / "cache" / "trade-helper" / "1.0.0"
+        cached_root.mkdir(parents=True)
+        with (
+            patch.object(INSTALLER, "PLUGIN_ROOT", cached_root),
+            patch.object(INSTALLER, "_find_codex", return_value="codex"),
+            patch.object(INSTALLER, "_codex_plugin_installed", return_value=True),
+            patch.object(INSTALLER, "_install_codex_mcp") as install_mcp,
+        ):
+            INSTALLER.install_client("codex", dry_run=True)
+        install_mcp.assert_called_once_with("codex", dry_run=True)
+
+    def test_codex_cache_install_rejects_uninstalled_plugin(self) -> None:
+        cached_root = Path(self.temp.name) / "cache" / "trade-helper" / "1.0.0"
+        cached_root.mkdir(parents=True)
+        with (
+            patch.object(INSTALLER, "PLUGIN_ROOT", cached_root),
+            patch.object(INSTALLER, "_find_codex", return_value="codex"),
+            patch.object(INSTALLER, "_codex_plugin_installed", return_value=False),
+            self.assertRaisesRegex(INSTALLER.InstallFailure, "完整发布包"),
+        ):
+            INSTALLER.install_client("codex", dry_run=True)
+
+    def install_args(self, **overrides: object) -> Namespace:
+        values = {
+            "client": ["qwen"],
+            "all": False,
+            "install_missing": True,
+            "dry_run": False,
+            "configure_email": False,
+            "json": True,
+        }
+        values.update(overrides)
+        return Namespace(**values)
+
+    def test_install_json_dry_run_uses_stdout_only_for_final_payload(self) -> None:
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "install.py"), "--client", "qwen", "--dry-run", "--json"],
+            check=False,
+            capture_output=True,
+            text=True,
+            env={**os.environ, "TRADE_HELPER_HOME": self.temp.name},
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertEqual("planned", payload["status"])
+        self.assertEqual(["qwen"], payload["clients"])
+        self.assertEqual("planned", payload["runtime"]["status"])
+        self.assertEqual("run_install", payload["next_action"])
+        self.assertIn("系统：", result.stderr)
+        self.assertEqual(1, len(result.stdout.strip().splitlines()))
+
+    def test_install_json_success_has_fixed_schema(self) -> None:
+        verification = {"checks": {"mcp_start": True}, "tool_count": 14, "resource_count": 3}
+        with (
+            patch.object(INSTALLER, "ensure_uv", return_value="uv"),
+            patch.object(INSTALLER, "run_setup"),
+            patch.object(INSTALLER, "install_client"),
+            patch.object(INSTALLER, "_run_full_verification", return_value=verification),
+            patch.object(INSTALLER, "_verify_client_registration"),
+            patch.object(INSTALLER, "_print_verification_report"),
+            patch.object(INSTALLER, "_smtp_configured", return_value=True),
+        ):
+            payload = INSTALLER._execute_install(self.install_args())
+        self.assertEqual("needs_restart", payload["status"])
+        self.assertEqual("passed", payload["verification"]["status"])
+        self.assertEqual(14, payload["verification"]["tool_count"])
+        self.assertEqual("registered", payload["registration"]["qwen"]["status"])
+        self.assertEqual(
+            {"status", "version", "clients", "runtime", "registration", "verification", "warnings", "errors", "next_action"},
+            set(payload),
+        )
+
+    def test_install_json_missing_clients_has_stable_error_code(self) -> None:
+        with patch.object(INSTALLER, "detected_clients", return_value=[]):
+            with self.assertRaises(INSTALLER.InstallFailure) as raised:
+                INSTALLER._execute_install(self.install_args(client=None))
+        payload = INSTALLER._failure_result(raised.exception)
+        self.assertEqual("failed", payload["status"])
+        self.assertEqual("NO_SUPPORTED_CLIENTS", payload["errors"][0]["code"])
+        self.assertEqual("client_detection", payload["errors"][0]["stage"])
+
+    def test_install_json_missing_clients_is_a_single_nonzero_payload(self) -> None:
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "install.py"), "--json"],
+            check=False,
+            capture_output=True,
+            text=True,
+            env={
+                **os.environ,
+                "HOME": self.temp.name,
+                "PATH": "",
+                "TRADE_HELPER_HOME": str(Path(self.temp.name) / "trade-helper"),
+            },
+        )
+        self.assertNotEqual(0, result.returncode)
+        payload = json.loads(result.stdout)
+        self.assertEqual("NO_SUPPORTED_CLIENTS", payload["errors"][0]["code"])
+        self.assertEqual(1, len(result.stdout.strip().splitlines()))
+
+    def test_install_json_invalid_arguments_have_stable_error_code(self) -> None:
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "install.py"), "--client", "unknown", "--json"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(2, result.returncode)
+        self.assertEqual("INVALID_ARGUMENTS", json.loads(result.stdout)["errors"][0]["code"])
+
+    def test_install_json_missing_marketplace_has_stable_error_code(self) -> None:
+        cached_root = Path(self.temp.name) / "cache" / "trade-helper" / "1.0.0"
+        cached_root.mkdir(parents=True)
+        with (
+            patch.object(INSTALLER, "PLUGIN_ROOT", cached_root),
+            patch.object(INSTALLER, "plugin_version", return_value="0.3.2"),
+            patch.object(INSTALLER, "ensure_uv", return_value="uv"),
+            patch.object(INSTALLER, "run_setup"),
+            patch.object(INSTALLER, "_find_codex", return_value="codex"),
+            patch.object(INSTALLER, "_codex_plugin_installed", return_value=False),
+        ):
+            with self.assertRaises(INSTALLER.InstallFailure) as raised:
+                INSTALLER._execute_install(self.install_args(client=["codex"]))
+            payload = INSTALLER._failure_result(raised.exception, ["codex"])
+        self.assertEqual("CODEX_PLUGIN_SOURCE_UNAVAILABLE", payload["errors"][0]["code"])
+
+    def test_install_json_verification_failure_has_stable_error_code(self) -> None:
+        failure = INSTALLER.InstallFailure("INSTALL_VERIFICATION_FAILED", "验收失败", "verification")
+        with (
+            patch.object(INSTALLER, "ensure_uv", return_value="uv"),
+            patch.object(INSTALLER, "run_setup"),
+            patch.object(INSTALLER, "install_client"),
+            patch.object(INSTALLER, "_run_full_verification", side_effect=failure),
+        ):
+            with self.assertRaises(INSTALLER.InstallFailure) as raised:
+                INSTALLER._execute_install(self.install_args())
+        payload = INSTALLER._failure_result(raised.exception, ["qwen"])
+        self.assertEqual("INSTALL_VERIFICATION_FAILED", payload["errors"][0]["code"])
+        self.assertEqual("verification", payload["errors"][0]["stage"])
+
+    def test_machine_results_do_not_expose_secrets_or_customer_data(self) -> None:
+        payload = INSTALLER._failure_result(
+            RuntimeError("smtp-password-value confirmation_token customer@example.test")
+        )
+        serialized = json.dumps(payload).lower()
+        for forbidden in ("smtp-password-value", "confirmation_token", "customer@example.test"):
+            self.assertNotIn(forbidden, serialized)
+
+    def test_healthcheck_json_schema_and_email_setup_status(self) -> None:
+        payload = healthcheck_result()
+        self.assertEqual("needs_email_setup", payload["status"])
+        self.assertEqual("configure_email", payload["next_action"])
+        self.assertEqual("passed", payload["verification"]["status"])
+        self.assertIn("EMAIL_NOT_CONFIGURED", {item["code"] for item in payload["warnings"]})
+        self.assertEqual(
+            {"status", "version", "clients", "runtime", "registration", "verification", "warnings", "errors", "next_action"},
+            set(payload),
+        )
+
+    def test_healthcheck_failure_has_stable_error_code(self) -> None:
+        with patch("trade_helper.cli.ensure_workspace", side_effect=OSError("read only")):
+            payload = healthcheck_result()
+        self.assertEqual("failed", payload["status"])
+        self.assertEqual("WORKSPACE_INIT_FAILED", payload["errors"][0]["code"])
+        self.assertEqual("repair", payload["next_action"])
+
+    def test_healthcheck_json_stdout_is_single_payload(self) -> None:
+        result = subprocess.run(
+            [sys.executable, "-m", "trade_helper.cli", "healthcheck", "--json"],
+            check=False,
+            capture_output=True,
+            text=True,
+            env={**os.environ, "TRADE_HELPER_HOME": self.temp.name, "PYTHONPATH": str(ROOT / "src")},
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("needs_email_setup", json.loads(result.stdout)["status"])
+        self.assertEqual(1, len(result.stdout.strip().splitlines()))
 
     def test_json_client_mcp_uses_stable_managed_runtime(self) -> None:
         config_path = Path(self.temp.name) / "client.json"

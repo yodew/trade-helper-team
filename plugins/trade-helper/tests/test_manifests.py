@@ -20,7 +20,7 @@ class ClientManifestTestCase(unittest.TestCase):
             self.load("kimi.plugin.json"),
         ]
         self.assertEqual({"trade-helper"}, {manifest["name"] for manifest in manifests})
-        self.assertEqual({"0.3.1"}, {str(manifest["version"]).split("+", 1)[0] for manifest in manifests})
+        self.assertEqual({"0.3.2"}, {str(manifest["version"]).split("+", 1)[0] for manifest in manifests})
 
     def test_mcp_launchers_use_portable_python_bootstrap(self) -> None:
         shared = self.load(".mcp.json")["mcpServers"]["trade-helper"]
@@ -33,3 +33,26 @@ class ClientManifestTestCase(unittest.TestCase):
     def test_nontechnical_install_entrypoints_exist(self) -> None:
         self.assertTrue((ROOT / "install.command").is_file())
         self.assertTrue((ROOT / "install.ps1").is_file())
+
+    def test_agent_install_entrypoints_exist(self) -> None:
+        self.assertTrue((ROOT / "AGENTS.md").is_file())
+        self.assertTrue((ROOT.parents[1] / "AGENTS.md").is_file())
+        self.assertTrue((ROOT.parents[1] / "INSTALL-AGENT.md").is_file())
+        self.assertTrue((ROOT.parents[1] / "CLAUDE.md").is_file())
+        self.assertTrue((ROOT.parents[1] / "QWEN.md").is_file())
+        self.assertTrue((ROOT.parents[1] / ".github" / "copilot-instructions.md").is_file())
+        self.assertTrue((ROOT.parents[1] / ".cursor" / "rules" / "trade-helper-install.mdc").is_file())
+        self.assertTrue((ROOT.parents[1] / "install-from-github.sh").is_file())
+        self.assertTrue((ROOT.parents[1] / "install-from-github.ps1").is_file())
+        self.assertTrue((ROOT / "skills" / "trade-helper-setup" / "SKILL.md").is_file())
+
+    def test_roadmap_names_current_release_and_next_task(self) -> None:
+        roadmap = (ROOT / "ROADMAP.zh-CN.md").read_text(encoding="utf-8")
+        self.assertIn("当前开发版本：`0.3.3`", roadmap)
+        self.assertIn("下一执行任务：`TH-033-03`", roadmap)
+        for release in ("0.3.3", "0.4.0", "0.5.0", "1.0.0"):
+            self.assertIn(f"## {release}", roadmap)
+
+    def test_codex_prompts_offer_first_use_initialization(self) -> None:
+        prompts = self.load(".codex-plugin/plugin.json")["interface"]["defaultPrompt"]
+        self.assertIn("初始化并检查外贸助手，首次使用前完成安装验收。", prompts)

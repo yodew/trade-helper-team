@@ -73,4 +73,12 @@ uv run trade-helper customer search --country USA --tag "重要客户"
 uv run pytest
 ```
 
+安装器改动还必须运行隔离端到端测试：
+
+```bash
+uv run pytest tests/test_install_e2e.py
+```
+
+该测试框架为每个用例创建独立 HOME，并使用可编程的假 Codex CLI 和假 uv。它覆盖 marketplace、插件安装状态、MCP 注册、版本缓存、重复安装和删除原安装目录后的运行验证；不会读取开发者真实的 Codex 配置、客户数据库或邮箱配置，也不需要真实邮箱和客户数据。
+
 真实发送仍使用“预览计划 -> 明确确认 -> 发送”的安全流程。内部计划编号和确认令牌不应要求普通用户手动处理。

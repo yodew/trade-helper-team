@@ -1,6 +1,6 @@
 {
   "name": "trade-helper",
-  "version": "0.3.1+codex.20260715131242",
+  "version": "0.3.2+codex.20260722230239",
   "description": "Foreign trade assistant for sample email drafting, customer management, and personalized sample email sending.",
   "author": {
     "name": "Trade Helper"
@@ -30,6 +30,7 @@
       "Data"
     ],
     "defaultPrompt": [
+      "初始化并检查外贸助手，首次使用前完成安装验收。",
       "Record and search my foreign-trade customers.",
       "Find and verify recent potential buyers for my product before I add them.",
       "Draft an English sample email from this image folder.",

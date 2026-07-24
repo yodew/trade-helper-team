@@ -1,6 +1,6 @@
 [project]
 name = "trade-helper"
-version = "0.3.1"
+version = "0.3.2"
 description = "Foreign trade assistant plugin tools for customer management and sample email sending."
 requires-python = ">=3.10"
 dependencies = [

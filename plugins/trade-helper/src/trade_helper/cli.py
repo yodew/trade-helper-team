@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 from typing import Any, Sequence
 
+from . import __version__
 from .config import config_path, configured_path, ensure_workspace, load_config, write_smtp_template
 from .database import CustomerDatabase, CustomerError
 from .email_service import EmailPlanError, create_send_plan, revise_send_plan, send_plan
@@ -83,12 +84,42 @@ def command_configure(args: argparse.Namespace) -> None:
         configure_email(test_connection=not args.skip_test)
 
 
-def command_healthcheck(_: argparse.Namespace) -> None:
-    config = ensure_workspace()
-    failures: list[str] = []
-    print(f"[{'正常' if sys.version_info >= (3, 10) else '失败'}] Python {sys.version.split()[0]}")
-    if sys.version_info < (3, 10):
-        failures.append("Python 3.10+ is required")
+def healthcheck_result() -> dict[str, Any]:
+    result: dict[str, Any] = {
+        "status": "failed",
+        "version": __version__,
+        "clients": [],
+        "runtime": {
+            "status": "not_checked",
+            "python_version": sys.version.split()[0],
+            "uv_available": False,
+        },
+        "registration": {},
+        "verification": {"status": "not_run", "checks": {}, "paths": {}},
+        "warnings": [],
+        "errors": [],
+        "next_action": "repair",
+    }
+    checks: dict[str, bool] = {}
+    paths: dict[str, str] = {}
+    try:
+        config = ensure_workspace()
+    except Exception as exc:
+        result["errors"].append({
+            "code": "WORKSPACE_INIT_FAILED",
+            "message": f"工作目录初始化失败：{exc}",
+            "stage": "workspace",
+        })
+        return result
+
+    python_ok = sys.version_info >= (3, 10)
+    checks["python"] = python_ok
+    if not python_ok:
+        result["errors"].append({
+            "code": "PYTHON_UNSUPPORTED",
+            "message": "运行环境需要 Python 3.10 或更高版本。",
+            "stage": "runtime",
+        })
     uv = shutil.which("uv")
     if not uv:
         home = Path.home()
@@ -100,32 +131,101 @@ def command_healthcheck(_: argparse.Namespace) -> None:
             *sorted((home / "AppData" / "Roaming" / "Python").glob("Python*/Scripts/uv.exe"), reverse=True),
         ]
         uv = next((str(path) for path in candidates if path.is_file()), None)
-    print(f"[{'正常' if uv else '提醒'}] uv：{uv or '未在 PATH 中找到（不影响已安装运行环境）'}")
+    result["runtime"].update({"status": "ready" if python_ok else "failed", "uv_available": bool(uv)})
+    if not uv:
+        result["warnings"].append({
+            "code": "UV_NOT_FOUND",
+            "message": "未找到 uv；已安装运行环境仍可使用。",
+        })
     for key in ("workspace_dir", "outbox_dir", "logs_dir", "backups_dir"):
         path = Path(str(config[key])).expanduser()
+        paths[key] = str(path)
         try:
             path.mkdir(parents=True, exist_ok=True)
             probe = path / ".trade-helper-write-test"
             probe.write_text("ok", encoding="utf-8")
             probe.unlink()
         except OSError as exc:
-            failures.append(f"{key}: {exc}")
-            print(f"[失败] {key}：{path}")
+            checks[key] = False
+            result["errors"].append({
+                "code": "WORKSPACE_PATH_NOT_WRITABLE",
+                "message": f"{key} 无法写入：{exc}",
+                "stage": "workspace",
+            })
         else:
-            print(f"[正常] {key}：{path}")
+            checks[key] = True
     database = CustomerDatabase()
+    paths["customer_db"] = str(database.path)
     try:
         database.initialize()
     except Exception as exc:
-        failures.append(f"database: {exc}")
-        print(f"[失败] 客户数据库：{exc}")
+        checks["database"] = False
+        result["errors"].append({
+            "code": "DATABASE_UNAVAILABLE",
+            "message": f"客户数据库不可用：{exc}",
+            "stage": "database",
+        })
     else:
-        print(f"[正常] 客户数据库：{database.path}")
+        checks["database"] = True
     smtp_path = configured_path("smtp_config")
-    print(f"[{'正常' if smtp_path.exists() else '待配置'}] 发件邮箱：{smtp_path if smtp_path.exists() else '请运行 trade-helper configure email'}")
-    if failures:
-        raise SystemExit("Healthcheck failed: " + "; ".join(failures))
-    print("环境检查完成，可以使用外贸助手。")
+    paths["smtp_config"] = str(smtp_path)
+    checks["email_configured"] = smtp_path.exists()
+    result["verification"] = {
+        "status": "failed" if result["errors"] else "passed",
+        "checks": checks,
+        "paths": paths,
+    }
+    if result["errors"]:
+        return result
+    if smtp_path.exists():
+        result["status"] = "installed"
+        result["next_action"] = "none"
+    else:
+        result["status"] = "needs_email_setup"
+        result["warnings"].append({
+            "code": "EMAIL_NOT_CONFIGURED",
+            "message": "核心功能可用；发送邮件前需要配置邮箱授权码。",
+        })
+        result["next_action"] = "configure_email"
+    return result
+
+
+def command_healthcheck(args: argparse.Namespace) -> None:
+    try:
+        result = healthcheck_result()
+    except Exception as exc:
+        result = {
+            "status": "failed",
+            "version": __version__,
+            "clients": [],
+            "runtime": {"status": "not_checked", "python_version": sys.version.split()[0], "uv_available": False},
+            "registration": {},
+            "verification": {"status": "failed", "checks": {}, "paths": {}},
+            "warnings": [],
+            "errors": [{
+                "code": "HEALTHCHECK_UNEXPECTED_ERROR",
+                "message": "环境检查发生未预期错误，请重新运行修复。",
+                "stage": "healthcheck",
+            }],
+            "next_action": "repair",
+        }
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+    else:
+        checks = result["verification"].get("checks", {})
+        paths = result["verification"].get("paths", {})
+        print(f"[{'正常' if checks.get('python') else '失败'}] Python {result['runtime']['python_version']}")
+        print(f"[{'正常' if result['runtime']['uv_available'] else '提醒'}] uv：{'已找到' if result['runtime']['uv_available'] else '未找到（不影响已安装运行环境）'}")
+        for key in ("workspace_dir", "outbox_dir", "logs_dir", "backups_dir"):
+            print(f"[{'正常' if checks.get(key) else '失败'}] {key}：{paths.get(key, '未知')}")
+        print(f"[{'正常' if checks.get('database') else '失败'}] 客户数据库：{paths.get('customer_db', '未知')}")
+        print(f"[{'正常' if checks.get('email_configured') else '待配置'}] 发件邮箱：{paths.get('smtp_config', '请运行 trade-helper configure email')}")
+        for error in result["errors"]:
+            print(f"[错误] {error['code']}：{error['message']}")
+        if not result["errors"]:
+            print("环境检查完成，可以使用外贸助手。")
+    if result["errors"]:
+        raise SystemExit(1)
 
 
 def command_customer(args: argparse.Namespace) -> None:
@@ -228,7 +328,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="trade-helper", description="Cross-client foreign trade assistant tools.")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("setup").set_defaults(handler=command_setup)
-    commands.add_parser("healthcheck").set_defaults(handler=command_healthcheck)
+    healthcheck = commands.add_parser("healthcheck")
+    healthcheck.add_argument("--json", action="store_true", help="标准输出只返回机器可读结果")
+    healthcheck.set_defaults(handler=command_healthcheck)
     configure = commands.add_parser("configure", help="配置外贸助手")
     configure_commands = configure.add_subparsers(dest="configure_command", required=True)
     configure_email_parser = configure_commands.add_parser("email", help="配置并测试发件邮箱")
