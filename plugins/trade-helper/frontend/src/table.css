@@ -1,0 +1,84 @@
+.customer-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: var(--text-sm);
+}
+.customer-table th {
+  text-align: left;
+  font-weight: 600;
+  background: var(--wash);
+  padding: var(--s3) var(--s2);
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+.customer-table th:first-child {
+  width: 32%;
+  border-radius: var(--radius) 0 0 var(--radius);
+}
+.customer-table th:nth-child(2) {
+  width: 28%;
+}
+.customer-table th:nth-child(3) {
+  width: 25%;
+}
+.customer-table th:last-child {
+  width: 15%;
+  border-radius: 0 var(--radius) var(--radius) 0;
+}
+.customer-table td {
+  border-bottom: 1px solid var(--line);
+  padding: var(--s3) var(--s2);
+  overflow-wrap: anywhere;
+  vertical-align: middle;
+}
+.customer-table .selected {
+  background: var(--selected);
+}
+.customer-select.button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--s1);
+  padding: var(--s2) 0;
+  width: 100%;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.customer-select strong {
+  font-size: var(--text-base);
+}
+.customer-selected-icon {
+  vertical-align: -2px;
+  margin-inline-end: var(--s1);
+}
+.customer-select span,
+.cell-secondary {
+  color: var(--muted);
+  font-weight: 400;
+  display: block;
+}
+.cell-secondary {
+  margin-top: var(--s1);
+}
+.priority {
+  display: inline-block;
+  border-radius: var(--radius);
+  background: var(--wash);
+  padding: var(--s1) var(--s2);
+}
+.due-cell,
+.pagination {
+  font-variant-numeric: tabular-nums;
+}
+.pagination {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--s2);
+  padding-top: var(--s4);
+  font-size: var(--text-sm);
+  color: var(--muted);
+}

@@ -1,27 +1,25 @@
 from __future__ import annotations
 
-import hashlib
 import json
-import os
+import re
 import secrets
-import smtplib
-import ssl
-import time
+import smtplib as smtplib
 import uuid
 from datetime import datetime, timedelta
-from email.message import EmailMessage
-from email.utils import formataddr, make_msgid
 from pathlib import Path
 from string import Formatter
-from typing import Any
+from typing import Any, Final
+from pydantic import ValidationError
 
-from .attachments import AttachmentError, collect_sample_attachments, sha256_file
-from .config import configured_path, load_config
-from .database import CustomerDatabase, now_iso
-
-
-class EmailPlanError(ValueError):
-    pass
+from .attachments import collect_sample_attachments
+from .config import load_config
+from .database import CustomerDatabase
+from .email_delivery import send_confirmed
+from .email_models import SendLimits, SendRequest, SendResponse
+from .email_smtp import load_smtp_config as load_smtp_config
+from .email_values import EmailPlanError as EmailPlanError
+from .email_values import canonical_json as _canonical_json
+from .email_values import hash_text as _hash_text
 
 
 class SafeValues(dict[str, str]):
@@ -29,28 +27,47 @@ class SafeValues(dict[str, str]):
         raise EmailPlanError(f"Unknown template placeholder: {key}")
 
 
+MAX_RENDERED_EMAIL_TEXT: Final = 65536
+
+
+def _template_parts(template: str) -> tuple[tuple[str, str | None, str | None, str | None], ...]:
+    try:
+        return tuple(Formatter().parse(template))
+    except ValueError:
+        raise EmailPlanError("The template contains an invalid placeholder or unmatched brace.") from None
+
+
 def render_template(template: str, values: dict[str, str]) -> str:
-    formatter = Formatter()
+    safe_values = SafeValues(values)
     output: list[str] = []
-    for literal, field_name, format_spec, conversion in formatter.parse(template):
-        output.append(literal)
-        if field_name is None:
-            continue
-        if "." in field_name or "[" in field_name:
-            raise EmailPlanError(f"Unsafe template placeholder: {field_name}")
-        value: Any = SafeValues(values)[field_name]
-        if conversion == "r":
-            value = repr(value)
-        elif conversion == "s":
-            value = str(value)
-        if format_spec:
-            value = format(value, format_spec)
-        output.append(str(value))
+    remaining = MAX_RENDERED_EMAIL_TEXT
+    for literal, field_name, format_spec, conversion in _template_parts(template):
+        parts = [literal]
+        if field_name is not None:
+            if "." in field_name or "[" in field_name:
+                raise EmailPlanError("The template contains an unsupported placeholder.")
+            value = safe_values[field_name]
+            if conversion == "r":
+                value = repr(value)
+            if format_spec:
+                for number in re.findall(r"\d+", format_spec):
+                    significant = number.lstrip("0")
+                    if len(significant) > 5 or int(significant or "0") > MAX_RENDERED_EMAIL_TEXT:
+                        raise EmailPlanError("The template field width or precision exceeds the size limit.")
+                try:
+                    value = format(value, format_spec)
+                except ValueError:
+                    raise EmailPlanError("The template contains an invalid field format.") from None
+            parts.append(value)
+        remaining -= sum(map(len, parts))
+        if remaining < 0:
+            raise EmailPlanError("The rendered email exceeds the size limit.")
+        output.extend(parts)
     return "".join(output)
 
 
 def template_fields(template: str) -> set[str]:
-    return {field for _, field, _, _ in Formatter().parse(template) if field}
+    return {field for _, field, _, _ in _template_parts(template) if field}
 
 
 def _first_name(name: str | None) -> str:
@@ -70,46 +87,6 @@ def _template_values(customer: dict[str, Any], sender: dict[str, Any] | None = N
     values["sender_company"] = str(sender.get("sender_company") or "")
     values["sender_email"] = str(sender.get("from_email") or "")
     return values
-
-
-def _canonical_json(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
-def _hash_text(value: str) -> str:
-    return hashlib.sha256(value.encode("utf-8")).hexdigest()
-
-
-def load_smtp_config(path: Path | None = None) -> dict[str, Any]:
-    config: dict[str, Any] = {}
-    selected = path or configured_path("smtp_config")
-    if selected.exists():
-        loaded = json.loads(selected.read_text(encoding="utf-8"))
-        if not isinstance(loaded, dict):
-            raise EmailPlanError(f"SMTP config must contain a JSON object: {selected}")
-        config.update(loaded)
-    mapping = {
-        "host": "SMTP_HOST", "port": "SMTP_PORT", "username": "SMTP_USERNAME",
-        "password": "SMTP_PASSWORD", "from_email": "SMTP_FROM_EMAIL", "from_name": "SMTP_FROM_NAME",
-        "reply_to": "SMTP_REPLY_TO", "sender_company": "SMTP_SENDER_COMPANY",
-    }
-    for key, env_name in mapping.items():
-        if not config.get(key) and os.getenv(env_name):
-            config[key] = os.environ[env_name]
-    for key, env_name in {"use_tls": "SMTP_USE_TLS", "use_ssl": "SMTP_USE_SSL"}.items():
-        if key not in config and os.getenv(env_name):
-            config[key] = os.environ[env_name].casefold() in {"1", "true", "yes", "on"}
-    if config.get("port"):
-        config["port"] = int(config["port"])
-    return config
-
-
-def _validate_smtp(config: dict[str, Any]) -> None:
-    missing = [field for field in ("host", "port", "from_email") if not config.get(field)]
-    if missing:
-        raise EmailPlanError("Missing SMTP fields: " + ", ".join(missing))
-    if bool(config.get("use_ssl")) and bool(config.get("use_tls")):
-        raise EmailPlanError("Choose either SMTP SSL or STARTTLS, not both.")
 
 
 def _render_messages(customers: list[dict[str, Any]], subject_template: str, body_template: str) -> list[dict[str, Any]]:
@@ -147,16 +124,26 @@ def create_send_plan(
     customer_db: Path | None = None,
     out_dir: Path | None = None,
     include_all: bool = False,
+    replace_preview: SendRequest | None = None,
+    single_attempt: bool = False,
 ) -> dict[str, Any]:
     config = load_config()
+    try:
+        limits = SendLimits.model_validate(config)
+    except ValidationError:
+        raise EmailPlanError("Email preview limits are invalid. Repair configuration before previewing.") from None
     database = CustomerDatabase(customer_db)
     database.initialize()
     if customer_ids:
+        if len(set(customer_ids)) > limits.max_batch_recipients:
+            raise EmailPlanError(f"Recipient selection exceeds the {limits.max_batch_recipients}-customer batch limit.")
         customers = [database.get(customer_id) for customer_id in dict.fromkeys(customer_ids)]
     elif filters:
-        result = database.search(filters, limit=int(config["max_batch_recipients"]) + 1)
-        if result["total"] > int(config["max_batch_recipients"]):
-            raise EmailPlanError(f"Recipient selection exceeds the {config['max_batch_recipients']}-customer batch limit.")
+        result = database.search(filters, limit=min(limits.max_batch_recipients, 100))
+        if result["total"] > limits.max_batch_recipients:
+            raise EmailPlanError(f"Recipient selection exceeds the {limits.max_batch_recipients}-customer batch limit.")
+        if result["total"] > len(result["customers"]):
+            raise EmailPlanError("Select explicit customer IDs for a batch larger than one search page.")
         customers = result["customers"]
     else:
         raise EmailPlanError("Select recipients by customer_ids or customer database filters.")
@@ -169,13 +156,13 @@ def create_send_plan(
         sample_dir,
         out_dir or Path(str(config["outbox_dir"])),
         include_all=include_all,
-        max_files=int(config["max_attachment_files"]),
-        max_bytes=int(config["max_attachment_bytes"]),
+        max_files=limits.max_attachment_files,
+        max_bytes=limits.max_attachment_bytes,
     )
     plan_id = str(uuid.uuid4())
     token = secrets.token_urlsafe(24)
     created = datetime.now().replace(microsecond=0)
-    expires = created + timedelta(hours=float(config["plan_expiry_hours"]))
+    expires = created + timedelta(hours=limits.plan_expiry_hours)
     payload = {
         "plan_id": plan_id,
         "templates": {"subject": subject_template, "body": body_template},
@@ -183,8 +170,18 @@ def create_send_plan(
         "messages": messages,
         "skipped": skipped,
     }
+    if single_attempt:
+        payload["single_attempt"] = True
     plan_hash = _hash_text(_canonical_json(payload))
     with database.connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if replace_preview is not None:
+            replacement = conn.execute(
+                "UPDATE send_plans SET status='superseded' WHERE id=? AND confirmation_hash=? AND status='previewed'",
+                (replace_preview.plan_id, _hash_text(replace_preview.confirmation_token)),
+            )
+            if replacement.rowcount != 1:
+                raise EmailPlanError("The previous preview changed. Inspect it before preparing another preview.")
         conn.execute(
             "INSERT INTO send_plans(id,plan_hash,confirmation_hash,status,attachment_path,attachment_sha256,payload_json,created_at,expires_at) VALUES (?,?,?,?,?,?,?,?,?)",
             (plan_id, plan_hash, _hash_text(token), "previewed", str(bundle.manifest_path), bundle.sha256, _canonical_json(payload), created.isoformat(sep=" "), expires.isoformat(sep=" ")),
@@ -232,8 +229,8 @@ def revise_send_plan(
     plan_hash = _hash_text(_canonical_json(payload))
     with database.connect() as conn:
         conn.execute(
-            "UPDATE send_plans SET plan_hash=?,confirmation_hash=?,payload_json=?,expires_at=? WHERE id=? AND status='previewed'",
-            (plan_hash, _hash_text(token), _canonical_json(payload), expires.isoformat(sep=" "), plan_id),
+            "UPDATE send_plans SET plan_hash=?,confirmation_hash=?,payload_json=?,expires_at=? WHERE id=? AND status='previewed' AND plan_hash=?",
+            (plan_hash, _hash_text(token), _canonical_json(payload), expires.isoformat(sep=" "), plan_id, plan["plan_hash"]),
         )
         if conn.total_changes != 1:
             raise EmailPlanError("The preview changed while it was being revised. Please try again.")
@@ -248,22 +245,20 @@ def get_send_plan(
 ) -> dict[str, Any]:
     """Reload an unsent plan for an app that received only the structured summary."""
     database = CustomerDatabase(customer_db)
-    database.initialize()
-    with database.connect() as conn:
+    with database.connect(read_only=True) as conn:
         plan = conn.execute("SELECT * FROM send_plans WHERE id=?", (plan_id,)).fetchone()
+        counts = {row["status"]: row["count"] for row in conn.execute(
+            "SELECT status,COUNT(*) AS count FROM email_deliveries WHERE plan_id=? GROUP BY status", (plan_id,)
+        ).fetchall()}
     if not plan:
         raise EmailPlanError(f"Send plan not found: {plan_id}")
-    if plan["status"] not in {"previewed", "completed", "partial", "failed"}:
+    if plan["status"] not in {"previewed", "completed", "partial", "failed", "sending", "needs_review"}:
         raise EmailPlanError(f"Send plan cannot be loaded from status: {plan['status']}")
     if plan["status"] == "previewed" and datetime.fromisoformat(plan["expires_at"]) < datetime.now():
         raise EmailPlanError("Send plan has expired. Preview the batch again.")
     if not secrets.compare_digest(plan["confirmation_hash"], _hash_text(confirmation_token)):
         raise EmailPlanError("Invalid confirmation token.")
     payload = json.loads(plan["payload_json"])
-    with database.connect() as conn:
-        counts = {row["status"]: row["count"] for row in conn.execute(
-            "SELECT status,COUNT(*) AS count FROM email_deliveries WHERE plan_id=? GROUP BY status", (plan_id,)
-        ).fetchall()}
     return {
         **payload,
         "plan_hash": plan["plan_hash"],
@@ -275,113 +270,11 @@ def get_send_plan(
     }
 
 
-def _build_message(item: dict[str, Any], attachments: list[dict[str, Any]], smtp: dict[str, Any], message_id: str) -> EmailMessage:
-    message = EmailMessage()
-    message["From"] = formataddr((str(smtp.get("from_name") or smtp["from_email"]), str(smtp["from_email"])))
-    message["To"] = formataddr((str(item.get("name") or item.get("company") or item["email"]), str(item["email"])))
-    message["Subject"] = str(item["subject"])
-    message["Message-ID"] = message_id
-    if smtp.get("reply_to"):
-        message["Reply-To"] = str(smtp["reply_to"])
-    message.set_content(str(item["body"]))
-    for attachment in attachments:
-        content_type = str(attachment["content_type"])
-        maintype, _, subtype = content_type.partition("/")
-        message.add_attachment(
-            Path(attachment["path"]).read_bytes(),
-            maintype=maintype or "application",
-            subtype=subtype or "octet-stream",
-            filename=str(attachment["name"]),
-        )
-    return message
-
-
 def send_plan(
     plan_id: str,
     confirmation_token: str,
     smtp_config_path: Path | None = None,
     customer_db: Path | None = None,
-) -> dict[str, Any]:
-    config = load_config()
-    database = CustomerDatabase(customer_db)
-    database.initialize()
-    with database.connect() as conn:
-        plan = conn.execute("SELECT * FROM send_plans WHERE id=?", (plan_id,)).fetchone()
-    if not plan:
-        raise EmailPlanError(f"Send plan not found: {plan_id}")
-    if plan["status"] not in {"previewed", "partial", "failed"}:
-        raise EmailPlanError(f"Send plan cannot be sent from status: {plan['status']}")
-    if not secrets.compare_digest(plan["confirmation_hash"], _hash_text(confirmation_token)):
-        raise EmailPlanError("Invalid confirmation token. Preview the batch again before sending.")
-    if datetime.fromisoformat(plan["expires_at"]) < datetime.now():
-        raise EmailPlanError("Send plan has expired. Preview the batch again.")
-    manifest = Path(plan["attachment_path"])
-    if not manifest.is_file() or sha256_file(manifest) != plan["attachment_sha256"]:
-        raise AttachmentError("The previewed attachment manifest is missing or has changed.")
-    payload = json.loads(plan["payload_json"])
-    attachments = payload["attachment"]["items"]
-    for attachment in attachments:
-        path = Path(attachment["path"])
-        if not path.is_file() or sha256_file(path) != attachment["sha256"]:
-            raise AttachmentError(f"The previewed image is missing or has changed: {attachment['relative_path']}")
-    smtp = load_smtp_config(smtp_config_path)
-    _validate_smtp(smtp)
-    items = {int(item["customer_id"]): item for item in payload["messages"]}
-    with database.connect() as conn:
-        deliveries = conn.execute(
-            "SELECT * FROM email_deliveries WHERE plan_id=? AND status <> 'sent' ORDER BY id", (plan_id,)
-        ).fetchall()
-    results: list[dict[str, Any]] = []
-    server_class = smtplib.SMTP_SSL if smtp.get("use_ssl") else smtplib.SMTP
-    server_kwargs = {"host": smtp["host"], "port": smtp["port"], "timeout": 30}
-    if smtp.get("use_ssl"):
-        server_kwargs["context"] = ssl.create_default_context()
-    try:
-        with server_class(**server_kwargs) as server:
-            if not smtp.get("use_ssl") and smtp.get("use_tls", True):
-                server.starttls(context=ssl.create_default_context())
-            if smtp.get("username"):
-                if not smtp.get("password"):
-                    raise EmailPlanError("SMTP password is required when username is configured.")
-                server.login(smtp["username"], smtp["password"])
-            for index, delivery in enumerate(deliveries):
-                item = items[int(delivery["customer_id"])]
-                message_id = make_msgid(domain=str(smtp["from_email"]).partition("@")[2] or None)
-                attempted = now_iso()
-                with database.connect() as conn:
-                    conn.execute("UPDATE email_deliveries SET status='sending',attempted_at=?,message_id=?,error=NULL WHERE id=?", (attempted, message_id, delivery["id"]))
-                    conn.commit()
-                try:
-                    server.send_message(_build_message(item, attachments, smtp, message_id))
-                except Exception as exc:
-                    with database.connect() as conn:
-                        conn.execute("UPDATE email_deliveries SET status='failed',error=? WHERE id=?", (str(exc)[:1000], delivery["id"]))
-                        conn.commit()
-                    results.append({"customer_id": delivery["customer_id"], "status": "failed", "error": str(exc)})
-                else:
-                    sent_at = now_iso()
-                    with database.connect() as conn:
-                        conn.execute("UPDATE email_deliveries SET status='sent',sent_at=? WHERE id=?", (sent_at, delivery["id"]))
-                        if config.get("record_send_events", True):
-                            conn.execute(
-                                "INSERT INTO customer_events(customer_id,event_type,content,event_at,created_at) VALUES (?,?,?,?,?)",
-                                (delivery["customer_id"], "sample_email_sent", f"Sent sample email: {item['subject']}; attachments: {len(attachments)} image(s)", sent_at[:10], sent_at),
-                            )
-                            conn.execute("UPDATE customers SET updated_at=? WHERE id=?", (sent_at, delivery["customer_id"]))
-                        conn.commit()
-                    results.append({"customer_id": delivery["customer_id"], "status": "sent", "message_id": message_id})
-                if index + 1 < len(deliveries) and float(config.get("send_delay_seconds", 0)) > 0:
-                    time.sleep(float(config["send_delay_seconds"]))
-    except Exception as exc:
-        with database.connect() as conn:
-            conn.execute("UPDATE email_deliveries SET status='failed',error=? WHERE plan_id=? AND status IN ('pending','sending')", (str(exc)[:1000], plan_id))
-            conn.commit()
-        if isinstance(exc, EmailPlanError):
-            raise
-        raise EmailPlanError(f"SMTP session failed: {exc}") from exc
-    with database.connect() as conn:
-        counts = {row["status"]: row["count"] for row in conn.execute("SELECT status,COUNT(*) AS count FROM email_deliveries WHERE plan_id=? GROUP BY status", (plan_id,)).fetchall()}
-        status = "completed" if counts.get("failed", 0) == 0 else ("partial" if counts.get("sent", 0) else "failed")
-        conn.execute("UPDATE send_plans SET status=?,completed_at=? WHERE id=?", (status, now_iso(), plan_id))
-        conn.commit()
-    return {"plan_id": plan_id, "status": status, "counts": counts, "deliveries": results}
+) -> SendResponse:
+    """Keep the original public arguments; delivery consumes one typed request."""
+    return send_confirmed(SendRequest(plan_id, confirmation_token, smtp_config_path, customer_db))

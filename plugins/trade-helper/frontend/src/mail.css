@@ -1,0 +1,19 @@
+.mail-fields {
+  min-width: 0;
+  display: grid;
+  gap: var(--s2);
+  padding: 0;
+  border: 0;
+}
+.mail-fields legend {
+  margin-bottom: var(--s3);
+}
+.mail-message,
+.mail-history li {
+  border-top: 1px solid var(--line);
+  padding-block: var(--s4);
+}
+.mail-message-body {
+  white-space: pre-wrap;
+  margin-top: var(--s3);
+}

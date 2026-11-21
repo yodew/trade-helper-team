@@ -10,11 +10,13 @@ import sys
 import tempfile
 import unittest
 from argparse import Namespace
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import patch
 
 from trade_helper.cli import healthcheck_result
-from trade_helper.config import configured_path
+from trade_helper.config import configured_path, ensure_workspace
+from trade_helper.database import CustomerDatabase
 from trade_helper.smtp_setup import PROVIDERS, configure_email
 
 
@@ -29,9 +31,20 @@ class SetupTestCase(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.env = patch.dict(os.environ, {"TRADE_HELPER_HOME": self.temp.name}, clear=False)
+        self.env = patch.dict(os.environ, {
+            "HOME": self.temp.name,
+            "TRADE_HELPER_HOME": self.temp.name,
+            "CODEX_HOME": str(Path(self.temp.name) / ".codex"),
+        }, clear=False)
         self.env.start()
         self.addCleanup(self.env.stop)
+        isolated_configs = {
+            client: (Path(self.temp.name) / client / "skills", Path(self.temp.name) / client / "config.json")
+            for client in INSTALLER.CLIENT_CONFIGS
+        }
+        configs = patch.dict(INSTALLER.CLIENT_CONFIGS, isolated_configs, clear=True)
+        configs.start()
+        self.addCleanup(configs.stop)
 
     def test_mainland_mirror_environment_is_scoped_and_complete(self) -> None:
         env = INSTALLER.mirror_environment()
@@ -65,6 +78,7 @@ class SetupTestCase(unittest.TestCase):
 
     def test_codex_mcp_registration_uses_stable_runtime(self) -> None:
         with (
+            patch.object(INSTALLER, "read_codex_registration", return_value=None),
             patch.object(INSTALLER.subprocess, "run") as run,
             patch.object(INSTALLER.subprocess, "check_call") as check_call,
         ):
@@ -79,7 +93,11 @@ class SetupTestCase(unittest.TestCase):
         self.assertEqual(["-m", "trade_helper.mcp_server"], command[-2:])
 
     def test_codex_finder_supports_desktop_bundled_binary(self) -> None:
-        with patch.object(INSTALLER.shutil, "which", return_value=None), patch.object(INSTALLER.Path, "is_file", return_value=True):
+        with (
+            patch.object(INSTALLER.shutil, "which", return_value=None),
+            patch.object(INSTALLER.Path, "is_file", return_value=True),
+            patch.object(INSTALLER.os, "access", return_value=True),
+        ):
             self.assertEqual("/Applications/ChatGPT.app/Contents/Resources/codex", INSTALLER._find_codex())
 
     def test_codex_plugin_detection_uses_json_output(self) -> None:
@@ -149,6 +167,7 @@ class SetupTestCase(unittest.TestCase):
     def test_install_json_success_has_fixed_schema(self) -> None:
         verification = {"checks": {"mcp_start": True}, "tool_count": 14, "resource_count": 3}
         with (
+            patch.object(INSTALLER, "staged_runtime", return_value=nullcontext()),
             patch.object(INSTALLER, "ensure_uv", return_value="uv"),
             patch.object(INSTALLER, "run_setup"),
             patch.object(INSTALLER, "install_client"),
@@ -177,8 +196,12 @@ class SetupTestCase(unittest.TestCase):
         self.assertEqual("client_detection", payload["errors"][0]["stage"])
 
     def test_install_json_missing_clients_is_a_single_nonzero_payload(self) -> None:
+        launcher = (
+            "import sys; sys.path.insert(0, " + repr(str(ROOT / "scripts")) + "); "
+            "import install; install._find_codex = lambda: None; install.main(['--json'])"
+        )
         result = subprocess.run(
-            [sys.executable, str(ROOT / "scripts" / "install.py"), "--json"],
+            [sys.executable, "-c", launcher],
             check=False,
             capture_output=True,
             text=True,
@@ -208,6 +231,7 @@ class SetupTestCase(unittest.TestCase):
         cached_root = Path(self.temp.name) / "cache" / "trade-helper" / "1.0.0"
         cached_root.mkdir(parents=True)
         with (
+            patch.object(INSTALLER, "staged_runtime", return_value=nullcontext()),
             patch.object(INSTALLER, "PLUGIN_ROOT", cached_root),
             patch.object(INSTALLER, "plugin_version", return_value="0.3.2"),
             patch.object(INSTALLER, "ensure_uv", return_value="uv"),
@@ -243,6 +267,8 @@ class SetupTestCase(unittest.TestCase):
             self.assertNotIn(forbidden, serialized)
 
     def test_healthcheck_json_schema_and_email_setup_status(self) -> None:
+        ensure_workspace()
+        CustomerDatabase().initialize()
         payload = healthcheck_result()
         self.assertEqual("needs_email_setup", payload["status"])
         self.assertEqual("configure_email", payload["next_action"])
@@ -254,13 +280,17 @@ class SetupTestCase(unittest.TestCase):
         )
 
     def test_healthcheck_failure_has_stable_error_code(self) -> None:
-        with patch("trade_helper.cli.ensure_workspace", side_effect=OSError("read only")):
-            payload = healthcheck_result()
+        config_path = Path(self.temp.name) / "config" / "trade-helper.json"
+        config_path.parent.mkdir()
+        config_path.write_text("invalid json", encoding="utf-8")
+        payload = healthcheck_result()
         self.assertEqual("failed", payload["status"])
-        self.assertEqual("WORKSPACE_INIT_FAILED", payload["errors"][0]["code"])
+        self.assertEqual("WORKSPACE_CONFIG_INVALID", payload["errors"][0]["code"])
         self.assertEqual("repair", payload["next_action"])
 
     def test_healthcheck_json_stdout_is_single_payload(self) -> None:
+        ensure_workspace()
+        CustomerDatabase().initialize()
         result = subprocess.run(
             [sys.executable, "-m", "trade_helper.cli", "healthcheck", "--json"],
             check=False,
@@ -283,6 +313,7 @@ class SetupTestCase(unittest.TestCase):
     def test_json_client_registration_is_verified(self) -> None:
         config_path = Path(self.temp.name) / "client.json"
         INSTALLER._install_mcp(config_path, dry_run=False)
+        INSTALLER._install_skills(Path(self.temp.name) / "skills", dry_run=False)
         with patch.dict(INSTALLER.CLIENT_CONFIGS, {"qwen": (Path(self.temp.name) / "skills", config_path)}):
             INSTALLER._verify_client_registration("qwen")
 

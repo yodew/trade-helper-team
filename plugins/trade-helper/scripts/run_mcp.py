@@ -4,12 +4,16 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from install_runtime import selected_runtime, selection_path
 
 
 def runtime_dir() -> Path:
-    workspace = Path(os.getenv("TRADE_HELPER_HOME", "~/.trade-helper")).expanduser()
-    return Path(os.getenv("TRADE_HELPER_UV_ENVIRONMENT", str(workspace / "runtime"))).expanduser()
+    override = os.getenv("TRADE_HELPER_UV_ENVIRONMENT")
+    return Path(override).expanduser() if override else selected_runtime()
 
 
 def find_python() -> Path:
@@ -32,8 +36,9 @@ def main() -> None:
     python = find_python()
     plugin_root = Path(__file__).resolve().parents[1]
     source_dir = plugin_root / "src"
-    existing = os.environ.get("PYTHONPATH")
-    os.environ["PYTHONPATH"] = str(source_dir) + (os.pathsep + existing if existing else "")
+    if not selection_path().exists():
+        existing = os.environ.get("PYTHONPATH")
+        os.environ["PYTHONPATH"] = str(source_dir) + (os.pathsep + existing if existing else "")
     os.execv(str(python), [str(python), "-m", "trade_helper.mcp_server"])
 
 

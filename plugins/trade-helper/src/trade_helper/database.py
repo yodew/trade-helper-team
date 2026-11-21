@@ -1,188 +1,46 @@
 from __future__ import annotations
 
 import sqlite3
-from contextlib import contextmanager
-from datetime import date, datetime
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any, Iterator
 
-from .config import configured_path
+from .config import load_config
+from .customer_operations import CustomerEdit, CustomerEvent, append_event, apply_edit, check_revision, insert_customer, record_event
+from .customer_time import next_customer_timestamp
+from .database_lock import database_lock
 
 
-CUSTOMER_FIELDS = (
-    "name", "company", "email", "phone", "whatsapp", "country", "region", "city",
-    "source", "stage", "priority", "interested_products", "target_price", "quantity",
-    "packaging_requirements", "certification_requirements", "payment_terms", "trade_terms",
-    "destination_port", "next_follow_up_at", "notes",
+from .database_schema import initialize_database, open_database, require_compatible
+from .database_values import (
+    APPEND_FIELDS, CUSTOMER_FIELDS, AmbiguousCustomerError, CustomerError,
+    append_unique, filter_terms, normalize, split_tags,
 )
-APPEND_FIELDS = {"interested_products", "packaging_requirements", "certification_requirements", "notes"}
-SEARCH_FIELDS = set(CUSTOMER_FIELDS) - {"interested_products", "packaging_requirements", "certification_requirements"}
-COUNTRY_FILTER_GROUPS = (
-    {"美国", "美國", "usa", "us", "u.s.", "u.s.a.", "united states", "united states of america", "america"},
-    {"英国", "英國", "uk", "u.k.", "united kingdom", "great britain", "britain"},
-    {"德国", "德國", "germany", "deutschland"},
-    {"法国", "法國", "france"},
-    {"加拿大", "canada"},
-    {"澳大利亚", "澳大利亞", "澳洲", "australia"},
-    {"日本", "japan"},
-    {"韩国", "韓國", "south korea", "korea", "republic of korea"},
-)
-FILTER_VALUE_ALIASES = {
-    "stage": {
-        "潜在客户": "potential customer", "潛在客戶": "potential customer",
-        "新客户": "new customer", "新客戶": "new customer",
-        "待跟进": "follow-up needed", "待跟進": "follow-up needed",
-        "已报价": "quoted", "已報價": "quoted",
-        "样品阶段": "sample sent", "樣品階段": "sample sent", "已寄样": "sample sent", "已寄樣": "sample sent",
-        "已成交": "customer", "沉默客户": "inactive", "沉默客戶": "inactive",
-    },
-    "priority": {
-        "高": "high", "高优先级": "high", "高優先級": "high",
-        "中": "medium", "中优先级": "medium", "中優先級": "medium",
-        "低": "low", "低优先级": "low", "低優先級": "low",
-    },
-}
-
-
-class CustomerError(ValueError):
-    pass
-
-
-class AmbiguousCustomerError(CustomerError):
-    pass
-
-
-def now_iso() -> str:
-    return datetime.now().replace(microsecond=0).isoformat(sep=" ")
-
-
-def normalize(value: Any) -> str | None:
-    if value is None:
-        return None
-    if isinstance(value, (list, tuple)):
-        value = ", ".join(str(item).strip() for item in value if str(item).strip())
-    text = " ".join(str(value).strip().split())
-    return text or None
-
-
-def split_tags(value: Any) -> list[str]:
-    values = value if isinstance(value, list) else [value]
-    result: list[str] = []
-    seen: set[str] = set()
-    for item in values:
-        if item is None:
-            continue
-        for part in str(item).replace("，", ",").split(","):
-            tag = normalize(part)
-            if tag and tag.casefold() not in seen:
-                seen.add(tag.casefold())
-                result.append(tag)
-    return result
-
-
-def append_unique(existing: str | None, incoming: str | None) -> str | None:
-    if not incoming:
-        return existing
-    if not existing:
-        return incoming
-    parts = [part.strip() for part in existing.split(" | ") if part.strip()]
-    seen = {part.casefold() for part in parts}
-    if incoming.casefold() not in seen:
-        parts.append(incoming)
-    return " | ".join(parts)
-
-
-def filter_terms(field: str, value: str) -> list[str]:
-    """Expand common UI filter aliases while keeping unknown values unchanged."""
-    if field == "country":
-        folded = value.casefold()
-        for group in COUNTRY_FILTER_GROUPS:
-            if folded in {item.casefold() for item in group}:
-                return sorted(group, key=str.casefold)
-    alias = FILTER_VALUE_ALIASES.get(field, {}).get(value)
-    return [alias or value]
+from .database_values import COUNTRY_FILTER_GROUPS as COUNTRY_FILTER_GROUPS
+from .database_values import FILTER_VALUE_ALIASES as FILTER_VALUE_ALIASES
+from .database_values import SEARCH_FIELDS as SEARCH_FIELDS
+from .database_values import now_iso as now_iso
 
 
 class CustomerDatabase:
-    def __init__(self, path: Path | None = None) -> None:
-        self.path = (path or configured_path("customer_db")).expanduser().resolve()
+    def __init__(self, path: Path | None = None, timezone_name: str | None = None) -> None:
+        config = load_config() if path is None else {}
+        self.path = (path if path is not None else Path(str(config["customer_db"]))).expanduser().resolve()
+        self.timezone_name = timezone_name or str(config.get("business_timezone", "Asia/Shanghai"))
 
     @contextmanager
-    def connect(self) -> Iterator[sqlite3.Connection]:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(self.path, timeout=10)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON")
-        conn.execute("PRAGMA busy_timeout = 10000")
-        try:
-            yield conn
-        finally:
-            conn.close()
+    def connect(self, *, read_only: bool = False) -> Iterator[sqlite3.Connection]:
+        """Open an existing compatible database without implicit creation or migration."""
+        with open_database(self.path, read_only=read_only) as conn:
+            with nullcontext() if read_only else database_lock(self.path):
+                if read_only:
+                    conn.execute("BEGIN")
+                require_compatible(conn, self.path, read_only=read_only)
+                yield conn
 
     def initialize(self) -> None:
-        with self.connect() as conn:
-            conn.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS customers (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    name TEXT, company TEXT, email TEXT, phone TEXT, whatsapp TEXT,
-                    country TEXT, region TEXT, city TEXT, source TEXT, stage TEXT, priority TEXT,
-                    interested_products TEXT, target_price TEXT, quantity TEXT,
-                    packaging_requirements TEXT, certification_requirements TEXT,
-                    payment_terms TEXT, trade_terms TEXT, destination_port TEXT,
-                    next_follow_up_at TEXT, notes TEXT,
-                    created_at TEXT NOT NULL, updated_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS customer_tags (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
-                    tag TEXT NOT NULL, created_at TEXT NOT NULL,
-                    UNIQUE(customer_id, tag)
-                );
-                CREATE TABLE IF NOT EXISTS customer_events (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
-                    event_type TEXT NOT NULL, content TEXT NOT NULL,
-                    event_at TEXT NOT NULL, created_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS send_plans (
-                    id TEXT PRIMARY KEY, plan_hash TEXT NOT NULL, confirmation_hash TEXT NOT NULL,
-                    status TEXT NOT NULL, attachment_path TEXT NOT NULL, attachment_sha256 TEXT NOT NULL,
-                    payload_json TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL,
-                    completed_at TEXT
-                );
-                CREATE TABLE IF NOT EXISTS email_deliveries (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    plan_id TEXT NOT NULL REFERENCES send_plans(id) ON DELETE CASCADE,
-                    customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
-                    recipient_email TEXT NOT NULL, message_id TEXT, status TEXT NOT NULL,
-                    error TEXT, attempted_at TEXT, sent_at TEXT,
-                    UNIQUE(plan_id, customer_id)
-                );
-                CREATE INDEX IF NOT EXISTS idx_customers_company ON customers(company COLLATE NOCASE);
-                CREATE INDEX IF NOT EXISTS idx_customers_country ON customers(country COLLATE NOCASE);
-                CREATE INDEX IF NOT EXISTS idx_customers_stage ON customers(stage COLLATE NOCASE);
-                CREATE INDEX IF NOT EXISTS idx_customer_tags_tag ON customer_tags(tag COLLATE NOCASE);
-                CREATE INDEX IF NOT EXISTS idx_customer_events_at ON customer_events(event_at);
-                CREATE INDEX IF NOT EXISTS idx_delivery_status ON email_deliveries(plan_id, status);
-                """
-            )
-            conn.execute(
-                "DELETE FROM customer_tags WHERE id NOT IN (SELECT MIN(id) FROM customer_tags GROUP BY customer_id, lower(trim(tag)))"
-            )
-            for field in ("email", "phone", "whatsapp"):
-                try:
-                    conn.execute(
-                        f"CREATE UNIQUE INDEX IF NOT EXISTS uq_customers_{field}_ci "
-                        f"ON customers(lower(trim({field}))) WHERE {field} IS NOT NULL AND trim({field}) <> ''"
-                    )
-                except sqlite3.IntegrityError:
-                    pass
-            conn.execute(
-                "CREATE UNIQUE INDEX IF NOT EXISTS uq_customer_tags_ci ON customer_tags(customer_id, lower(trim(tag)))"
-            )
-            conn.execute("PRAGMA user_version = 2")
-            conn.commit()
+        """Create a new database; leave every recognized existing database unchanged."""
+        initialize_database(self.path)
 
     def _matches(self, conn: sqlite3.Connection, data: dict[str, Any]) -> list[sqlite3.Row]:
         strong_matches: dict[int, sqlite3.Row] = {}
@@ -224,10 +82,11 @@ class CustomerDatabase:
             if len(matches) > 1:
                 ids = ", ".join(str(row["id"]) for row in matches)
                 raise AmbiguousCustomerError(f"Customer information matches multiple records: {ids}")
-            timestamp = now_iso()
+            timestamp = next_customer_timestamp(matches[0]["updated_at"] if matches else None)
             changed: list[str] = []
             if matches:
                 row = matches[0]
+                check_revision(row["updated_at"], data.get("expected_updated_at") or "")
                 updates: dict[str, str] = {}
                 for field, value in clean.items():
                     if not value:
@@ -245,17 +104,18 @@ class CustomerDatabase:
                 customer_id = int(row["id"])
                 action = "updated"
             else:
-                values = {**clean, "created_at": timestamp, "updated_at": timestamp}
-                fields = list(values)
-                conn.execute(
-                    f"INSERT INTO customers({', '.join(fields)}) VALUES ({', '.join('?' for _ in fields)})",
-                    tuple(values[field] for field in fields),
-                )
-                customer_id = int(conn.execute("SELECT last_insert_rowid()").fetchone()[0])
+                if data.get("expected_updated_at"):
+                    raise CustomerError("The customer no longer matches the selected identity. Refresh before trying again.")
+                customer_id = insert_customer(conn, clean, timestamp)
                 changed = [field for field, value in clean.items() if value]
                 action = "inserted"
             added_tags: list[str] = []
             for tag in tags:
+                if conn.execute(
+                    "SELECT 1 FROM customer_tags WHERE customer_id=? AND lower(trim(tag))=lower(trim(?))",
+                    (customer_id, tag),
+                ).fetchone():
+                    continue
                 before = conn.total_changes
                 conn.execute(
                     "INSERT OR IGNORE INTO customer_tags(customer_id, tag, created_at) VALUES (?, ?, ?)",
@@ -266,56 +126,35 @@ class CustomerDatabase:
             event_type = normalize(data.get("event_type"))
             event_content = normalize(data.get("event_content"))
             if event_type and event_content:
-                conn.execute(
-                    "INSERT INTO customer_events(customer_id,event_type,content,event_at,created_at) VALUES (?,?,?,?,?)",
-                    (customer_id, event_type, event_content, normalize(data.get("event_at")) or date.today().isoformat(), timestamp),
-                )
+                append_event(conn, CustomerEvent(customer_id, event_type, event_content, normalize(data.get("event_at")), timezone_name=self.timezone_name))
+            elif added_tags:
+                conn.execute("UPDATE customers SET updated_at=? WHERE id=?", (timestamp, customer_id))
+            customer = self._enrich(conn, conn.execute("SELECT * FROM customers WHERE id=?", (customer_id,)).fetchone(), event_limit=5)
             conn.commit()
-        return {"action": action, "customer_id": customer_id, "changed_fields": changed, "tags_added": added_tags, "customer": self.get(customer_id)}
+        return {"action": action, "customer_id": customer_id, "changed_fields": changed, "tags_added": added_tags, "customer": customer}
 
     def get(self, customer_id: int) -> dict[str, Any]:
-        self.initialize()
-        with self.connect() as conn:
+        with self.connect(read_only=True) as conn:
             row = conn.execute("SELECT * FROM customers WHERE id=?", (customer_id,)).fetchone()
             if not row:
                 raise CustomerError(f"Customer not found: {customer_id}")
             return self._enrich(conn, row, event_limit=5)
 
     def update_fields(self, customer_id: int, changes: dict[str, Any], expected_updated_at: str = "") -> dict[str, Any]:
-        """Update a known customer by ID with optimistic concurrency protection."""
-        allowed = {
-            "name", "company", "email", "phone", "whatsapp", "country", "city",
-            "stage", "priority", "interested_products", "next_follow_up_at", "notes",
-        }
-        unknown = sorted(set(changes) - allowed)
-        if unknown:
-            raise CustomerError("Unsupported customer fields: " + ", ".join(unknown))
-        updates = {field: normalize(value) for field, value in changes.items() if field in allowed}
-        if not updates:
-            return self.get(customer_id)
-        if updates.get("email") and "@" not in str(updates["email"]):
-            raise CustomerError("Email address is invalid.")
-        timestamp = datetime.now().isoformat(sep=" ", timespec="microseconds")
+        """Legacy adapter: new interfaces may use an immutable CustomerEdit directly."""
+        updates = tuple((field, normalize(value)) for field, value in changes.items())
+        return self.edit(CustomerEdit(customer_id, updates, expected_updated_at))
+
+    def edit(self, request: CustomerEdit) -> dict[str, Any]:
         with self.connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute("SELECT updated_at FROM customers WHERE id=?", (customer_id,)).fetchone()
-            if not row:
-                raise CustomerError(f"Customer not found: {customer_id}")
-            if expected_updated_at and row["updated_at"] != expected_updated_at:
-                raise CustomerError("Customer record changed after the card was loaded. Refresh the card and try again.")
-            updates["updated_at"] = timestamp
-            try:
-                conn.execute(
-                    "UPDATE customers SET " + ", ".join(f"{field}=?" for field in updates) + " WHERE id=?",
-                    (*updates.values(), customer_id),
-                )
-            except sqlite3.IntegrityError as exc:
-                raise CustomerError(f"Customer update conflicts with another record: {exc}") from exc
+            row = apply_edit(conn, request)
+            customer = self._enrich(conn, row, event_limit=5)
             conn.commit()
-        return self.get(customer_id)
+            return customer
 
     def _enrich(self, conn: sqlite3.Connection, row: sqlite3.Row, event_limit: int = 1) -> dict[str, Any]:
-        result = dict(row)
+        # Unknown binary extensions remain available through SQLite and full backups.
+        result = {key: row[key] for key in row.keys() if not isinstance(row[key], bytes)}
         result["tags"] = [r[0] for r in conn.execute(
             "SELECT tag FROM customer_tags WHERE customer_id=? ORDER BY tag COLLATE NOCASE", (row["id"],)
         ).fetchall()]
@@ -326,7 +165,6 @@ class CustomerDatabase:
         return result
 
     def search(self, filters: dict[str, Any] | None = None, limit: int = 10, offset: int = 0) -> dict[str, Any]:
-        self.initialize()
         filters = filters or {}
         where: list[str] = []
         params: list[Any] = []
@@ -348,11 +186,11 @@ class CustomerDatabase:
         if query:
             fields = ["name", "company", "email", "phone", "whatsapp", "country", "city", "source", "stage", "priority", "interested_products", "notes"]
             clauses = [f"lower(c.{field}) LIKE lower(?)" for field in fields]
-            clauses += ["EXISTS (SELECT 1 FROM customer_tags t WHERE t.customer_id=c.id AND lower(t.tag) LIKE lower(?))", "EXISTS (SELECT 1 FROM customer_events e WHERE e.customer_id=c.id AND lower(e.content) LIKE lower(?))"]
+            clauses += ["EXISTS (SELECT 1 FROM customer_tags t WHERE t.customer_id=c.id AND lower(t.tag) LIKE lower(?))", "c.id IN (SELECT customer_id FROM customer_events WHERE lower(content) LIKE lower(?))"]
             where.append("(" + " OR ".join(clauses) + ")")
             params.extend([f"%{query}%"] * len(clauses))
         predicate = " WHERE " + " AND ".join(where) if where else ""
-        with self.connect() as conn:
+        with self.connect(read_only=True) as conn:
             total = int(conn.execute("SELECT COUNT(*) FROM customers c" + predicate, params).fetchone()[0])
             rows = conn.execute(
                 "SELECT c.* FROM customers c" + predicate + " ORDER BY COALESCE(c.next_follow_up_at,'9999-12-31'), c.updated_at DESC, c.id DESC LIMIT ? OFFSET ?",
@@ -360,19 +198,17 @@ class CustomerDatabase:
             ).fetchall()
             return {"total": total, "limit": limit, "offset": offset, "customers": [self._enrich(conn, row) for row in rows]}
 
-    def add_event(self, customer_id: int, event_type: str, content: str, event_at: str | None = None, next_follow_up_at: str | None = None) -> dict[str, Any]:
-        self.initialize()
+    def add_event(self, customer_id: int, event_type: str, content: str, event_at: str | None = None, next_follow_up_at: str | None = None, *, expected_updated_at: str = "") -> dict[str, Any]:
+        # Keep legacy positional arguments; new interfaces use the typed event request.
+        request = CustomerEvent(
+            customer_id, normalize(event_type) or "", normalize(content) or "", event_at,
+            next_follow_up_at, expected_updated_at, self.timezone_name,
+        )
+        return self.record_event(request)
+
+    def record_event(self, request: CustomerEvent) -> dict[str, Any]:
         with self.connect() as conn:
-            if not conn.execute("SELECT 1 FROM customers WHERE id=?", (customer_id,)).fetchone():
-                raise CustomerError(f"Customer not found: {customer_id}")
-            timestamp = now_iso()
-            conn.execute(
-                "INSERT INTO customer_events(customer_id,event_type,content,event_at,created_at) VALUES (?,?,?,?,?)",
-                (customer_id, normalize(event_type), normalize(content), event_at or date.today().isoformat(), timestamp),
-            )
-            conn.execute(
-                "UPDATE customers SET updated_at=?, next_follow_up_at=COALESCE(?,next_follow_up_at) WHERE id=?",
-                (timestamp, next_follow_up_at, customer_id),
-            )
+            row = record_event(conn, request)
+            customer = self._enrich(conn, row, event_limit=5)
             conn.commit()
-        return self.get(customer_id)
+            return customer

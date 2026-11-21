@@ -1,0 +1,129 @@
+.app-shell {
+  display: grid;
+  grid-template-columns: 216px minmax(0, 1fr) 440px;
+  height: 100dvh;
+  overflow: hidden;
+}
+.navigation {
+  background: var(--rail);
+  border-right: 1px solid var(--line);
+  padding: var(--s6) var(--s3);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.brand {
+  display: grid;
+  gap: var(--s1);
+  padding: 0 var(--s3) var(--s8);
+}
+.brand strong {
+  font-size: var(--text-section);
+  line-height: 1.4;
+}
+.brand span {
+  color: var(--muted);
+}
+.navigation nav {
+  display: grid;
+  gap: var(--s2);
+}
+.nav-item {
+  width: 100%;
+  justify-content: flex-start;
+  background: transparent;
+  border-color: transparent;
+}
+.nav-item.active,
+.nav-item.active:not(:disabled):hover {
+  background: var(--line);
+  font-weight: 650;
+}
+.local-label {
+  margin-top: auto;
+  padding: var(--s4);
+  font-size: var(--text-sm);
+  color: var(--muted);
+}
+.list-pane {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  min-height: 0;
+  min-width: 0;
+  padding: var(--s8) var(--s6) var(--s4);
+}
+.list-heading {
+  min-width: 0;
+}
+.title-line {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s4);
+  flex-wrap: wrap;
+  margin-bottom: var(--s4);
+}
+.title-line span {
+  font-size: var(--text-sm);
+}
+.followup-counts {
+  display: flex;
+  gap: var(--s2);
+  align-items: center;
+  margin-bottom: var(--s6);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.followup-counts strong {
+  color: var(--ink);
+}
+.followup-counts span {
+  margin: 0 var(--s2);
+}
+.search-bar {
+  display: flex;
+  gap: var(--s2);
+  margin-bottom: var(--s4);
+}
+.search-input {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  position: relative;
+}
+.search-input svg {
+  position: absolute;
+  left: var(--s3);
+  color: var(--muted);
+}
+.search-input input {
+  padding-left: var(--s10);
+}
+.bucket-tabs {
+  display: flex;
+  gap: var(--s1);
+  flex-wrap: wrap;
+  padding-bottom: var(--s4);
+}
+.bucket-tabs .button {
+  padding-inline: var(--s3);
+}
+.bucket-tabs .active {
+  background: var(--wash);
+  font-weight: 600;
+  border-color: transparent;
+}
+.filters {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s3);
+  padding-bottom: var(--s6);
+}
+.list-scroll,
+.detail-scroll {
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) var(--surface);
+}

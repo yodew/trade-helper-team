@@ -21,7 +21,7 @@ class RunMcpTestCase(unittest.TestCase):
             python = runtime / "bin" / "python3"
             python.parent.mkdir(parents=True)
             python.touch()
-            with patch.dict("os.environ", {"TRADE_HELPER_UV_ENVIRONMENT": str(runtime)}, clear=False):
+            with patch.dict("os.environ", {"TRADE_HELPER_UV_ENVIRONMENT": str(runtime), "TRADE_HELPER_HOME": str(runtime / "isolated-home")}, clear=False):
                 with patch.object(run_mcp.os, "execv") as execv:
                     run_mcp.main()
                 args = execv.call_args.args

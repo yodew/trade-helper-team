@@ -94,8 +94,8 @@ def _dedupe_key(candidate: dict[str, Any]) -> str:
     website_domain = _domain(website) if _valid_url(website) else ""
     if website_domain:
         return "domain:" + website_domain
-    company = re.sub(r"[^a-z0-9]+", "", str(candidate.get("company") or "").casefold())
-    country = re.sub(r"[^a-z0-9]+", "", str(candidate.get("country") or "").casefold())
+    company = "".join(c for c in str(candidate.get("company") or "").casefold() if c.isalnum())
+    country = "".join(c for c in str(candidate.get("country") or "").casefold() if c.isalnum())
     return f"company:{company}:{country}"
 
 
@@ -483,7 +483,7 @@ def _markdown_report(request: dict[str, Any], ranked: list[dict[str, Any]]) -> s
     return "\n".join(lines)
 
 
-def rank_lead_candidates(research_request: dict[str, Any], candidates: list[dict[str, Any]]) -> CallToolResult:
+def score_lead_batch(research_request: dict[str, Any], candidates: list[dict[str, Any]]) -> tuple[dict[str, Any], list[dict[str, Any]], int]:
     if not isinstance(research_request, dict):
         raise ValueError("research_request must be an object.")
     product = str(research_request.get("product") or "").strip()
@@ -508,6 +508,11 @@ def rank_lead_candidates(research_request: dict[str, Any], candidates: list[dict
         (_score_candidate(candidate, as_of, timeframe_months) for candidate in merged),
         key=lambda item: (-int(item["score"]), str(item["company"]).casefold()),
     )[:max_results]
+    return request, ranked, len(candidates) - len(merged)
+
+
+def rank_lead_candidates(research_request: dict[str, Any], candidates: list[dict[str, Any]]) -> CallToolResult:
+    request, ranked, deduplicated = score_lead_batch(research_request, candidates)
     compact = [{
         "rank": index,
         "candidate_id": item["candidate_id"],
@@ -528,7 +533,7 @@ def rank_lead_candidates(research_request: dict[str, Any], candidates: list[dict
             "status": "ranked_not_saved",
             "request": request,
             "candidate_count": len(ranked),
-            "deduplicated_count": len(candidates) - len(merged),
+            "deduplicated_count": deduplicated,
             "ranked": compact,
         },
         content=[TextContent(type="text", text=_markdown_report(request, ranked))],

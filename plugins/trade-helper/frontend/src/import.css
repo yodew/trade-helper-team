@@ -1,0 +1,30 @@
+.import-mapping {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: var(--s4);
+}
+.import-list {
+  list-style: none;
+  padding: 0;
+}
+.import-row {
+  display: grid;
+  min-width: 0;
+  gap: var(--s3);
+  padding-block: var(--s4);
+  border-top: 1px solid var(--line);
+}
+
+.import-file-picker {
+  width: fit-content;
+  max-width: 100%;
+  cursor: pointer;
+}
+.import-file-picker:has(input:focus-visible) .button {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.import-file-picker:has(input:disabled) .button {
+  color: var(--muted);
+  cursor: default;
+}

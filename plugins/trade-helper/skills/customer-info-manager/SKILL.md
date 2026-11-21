@@ -28,7 +28,7 @@ Do not store customer data in `SKILL.md`. Prefer the `customer_upsert`, `custome
    - Show one customer as a card, or when the user says “客户卡片”, “卡片形式”, or “interactive card”: call `show_customer_card` directly with the exact email or known customer ID. Do not call `customer_search` or `customer_show` first.
    - Show one customer in detail: call `customer_show`. UI-capable hosts render the card automatically; other hosts display its complete text fallback.
    - Update customer fields: call `customer_update`; use `expected_updated_at` when the previously read record provides it.
-   - Add a follow-up, quotation, sample, inquiry, or note record: call `customer_add_event`.
+   - Add a follow-up, quotation, sample, inquiry, or note record: call `customer_add_event`; pass the last read `updated_at` as `expected_updated_at` when available.
 3. For record/update requests, extract structured fields from the user's message. Preserve uncertainty in `notes`; do not invent missing information.
 4. Use stable identifiers for matching:
    - Prefer exact `email`.
@@ -112,6 +112,19 @@ Use these keys in `--data` JSON when available:
 
 Dates should use `YYYY-MM-DD` when possible.
 
+## Concurrent edits and follow-up dates
+
+All trade fields listed above can be changed through `customer_update`. Pass the last read `updated_at` unchanged as `expected_updated_at` for edits and events. For an upsert of a previously read customer, put it inside the customer data. A `CUSTOMER_CONFLICT` means another operation changed the record: reload, explain the difference and apply only the user's intended changes. Never silently retry with a newer revision. Tags and successful mail deliveries also advance this revision.
+
+For today's work, use the shared read-only CLI while MCP has no follow-up-list tool:
+
+```bash
+uv run trade-helper customer follow-ups --view today --json
+uv run trade-helper customer follow-ups --view invalid --json
+```
+
+Views are `all`, `overdue`, `today`, `next7`, `invalid`; use `--limit` (1–100), `--offset`, and optional `--timezone`. The default business timezone is `Asia/Shanghai`, configurable as `business_timezone`. `next7` includes days 1–7 after today. `all` includes scheduled and invalid dates, excluding customers with no follow-up date. Date-only and legacy naive timestamps use the business timezone; aware timestamps are converted for classification. Preserve historical text, including invalid values. Ask for a replacement date rather than inferring or rewriting one. Event recording and its new follow-up date commit together.
+
 ## Common Tag Guidance
 
 Accept any user-provided tag. Normalize obvious Chinese trade tags into concise English only when the user is not asking to preserve Chinese output:
@@ -136,3 +149,8 @@ Search and show results must be easy to read in the conversation:
 - For one customer, show a detailed profile with contact, tags, stage, product interest, follow-up, and recent events.
 - Surface useful missing fields only when it helps the next action.
 - Avoid dumping raw JSON unless the user asks for export/debug output.
+
+
+## 工作台表格导入导出
+
+用户要处理 CSV/XLSX 批量资料时，引导到工作台「导入导出」。先预览、核对映射和重复候选，再逐行选择处理方式并明确确认。合并只补充空字段。撤销通过工作台「导入历史」再次确认，若返回冲突请保留现状并提示用户查看后续变更。导出的 XLSX 可回读客户字段、标签和跟进历史，回读历史行时使用新增并分配新本地编号。数据库原样恢复使用已验证的完整备份。

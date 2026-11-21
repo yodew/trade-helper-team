@@ -1,4 +1,4 @@
-param(
+﻿param(
     [ValidateSet("codex", "claude", "qwen", "kimi", "cursor")]
     [string]$Client,
     [switch]$All,
@@ -19,6 +19,17 @@ if (-not $git) {
     exit 10
 }
 
+function Invoke-GitLogged([string[]]$GitArgs) {
+    $PreviousPreference = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = "Continue"
+        $Output = & $git.Source @GitArgs 2>&1
+        $Code = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $PreviousPreference }
+    foreach ($Line in $Output) { [Console]::Error.WriteLine($Line) }
+    return $Code
+}
+
 $gitDir = Join-Path $SourceDir ".git"
 if (Test-Path $gitDir) {
     $currentOrigin = (& $git.Source -C $SourceDir remote get-url origin).Trim()
@@ -37,17 +48,17 @@ if (Test-Path $gitDir) {
     exit 12
 } else {
     New-Item -ItemType Directory -Force -Path $SourceDir | Out-Null
-    & $git.Source -C $SourceDir init
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    & $git.Source -C $SourceDir remote add origin $RepoUrl
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    $Code = Invoke-GitLogged -GitArgs @("-C", $SourceDir, "init")
+    if ($Code -ne 0) { exit $Code }
+    $Code = Invoke-GitLogged -GitArgs @("-C", $SourceDir, "remote", "add", "origin", $RepoUrl)
+    if ($Code -ne 0) { exit $Code }
 }
 
-Write-Host "正在从 GitHub 获取 Trade Helper：$Ref"
-& $git.Source -C $SourceDir fetch --depth 1 origin $Ref
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-& $git.Source -C $SourceDir checkout --detach FETCH_HEAD
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+[Console]::Error.WriteLine("正在从 GitHub 获取 Trade Helper：$Ref")
+$Code = Invoke-GitLogged -GitArgs @("-C", $SourceDir, "fetch", "--depth", "1", "origin", $Ref)
+if ($Code -ne 0) { exit $Code }
+$Code = Invoke-GitLogged -GitArgs @("-C", $SourceDir, "checkout", "--detach", "FETCH_HEAD")
+if ($Code -ne 0) { exit $Code }
 
 $PluginDir = Join-Path $SourceDir "plugins/trade-helper"
 $Installer = Join-Path $PluginDir "scripts/install.py"
@@ -56,18 +67,7 @@ if (-not (Test-Path $Installer)) {
     exit 13
 }
 
-$python = Get-Command python -ErrorAction SilentlyContinue
-$PythonPrefixArgs = @()
-if (-not $python) {
-    $python = Get-Command py -ErrorAction SilentlyContinue
-    if ($python) { $PythonPrefixArgs = @("-3") }
-}
-if (-not $python) {
-    Write-Error "未找到 Python。当前版本需要 Python 启动安装器。"
-    exit 14
-}
-
-$InstallerArgs = @("scripts/install.py", "--install-missing")
+$InstallerArgs = @("--install-missing")
 if ($Client) { $InstallerArgs += @("--client", $Client) }
 if ($All) { $InstallerArgs += "--all" }
 if ($ConfigureEmail) { $InstallerArgs += "--configure-email" }
@@ -76,7 +76,7 @@ if ($DryRun) { $InstallerArgs += "--dry-run" }
 
 Push-Location $PluginDir
 try {
-    & $python.Source @PythonPrefixArgs @InstallerArgs
+    & (Join-Path $PluginDir "scripts/bootstrap-run.ps1") @InstallerArgs
     exit $LASTEXITCODE
 } finally {
     Pop-Location

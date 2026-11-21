@@ -42,9 +42,46 @@ class MCPServerTestCase(unittest.IsolatedAsyncioTestCase):
                 "sample_email_get_preview",
                 "sample_email_send",
                 "lead_rank_candidates",
+                "workbench_open",
+                "workbench_status",
+                "workbench_stop",
             },
             names,
         )
+
+    async def test_customer_tools_serialize_a_historical_binary_extension(self) -> None:
+        from trade_helper.database import CustomerDatabase
+
+        with tempfile.TemporaryDirectory() as home:
+            path = Path(home) / "data" / "customers.sqlite"
+            database = CustomerDatabase(path)
+            identity = database.upsert({"company": "Historical Company"})["customer_id"]
+            with database.connect() as connection:
+                connection.execute("ALTER TABLE customers ADD COLUMN historic_binary BLOB")
+                connection.execute("ALTER TABLE customers ADD COLUMN historic_text TEXT")
+                connection.execute("UPDATE customers SET historic_binary=?,historic_text=?", (b"\x00\xff", "扩展字段"))
+                connection.commit()
+            original = path.read_bytes()
+            parameters = StdioServerParameters(
+                command=sys.executable,
+                args=["-m", "trade_helper.mcp_server"],
+                env={**os.environ, "TRADE_HELPER_HOME": home, "TRADE_HELPER_CONFIG": str(Path(home) / "config.json")},
+            )
+            async with stdio_client(parameters) as (read, write):
+                async with ClientSession(read, write) as session:
+                    await session.initialize()
+                    result = await session.call_tool("customer_search", arguments={"filters": {"query": "Historical"}})
+                    self.assertFalse(result.isError, result.content)
+                    customer, = result.structuredContent["customers"]
+                    self.assertEqual(customer["id"], identity)
+                    self.assertEqual(customer["historic_text"], "扩展字段")
+                    self.assertNotIn("historic_binary", customer)
+                    shown = await session.call_tool("customer_show", arguments={"customer_id": identity})
+                    self.assertFalse(shown.isError, shown.content)
+                    self.assertEqual(shown.structuredContent["customer_id"], identity)
+            self.assertEqual(path.read_bytes(), original)
+            with database.connect(read_only=True) as connection:
+                self.assertEqual(connection.execute("SELECT historic_binary FROM customers").fetchone()[0], b"\x00\xff")
 
     async def test_stdio_server_exposes_customer_card_resource(self) -> None:
         with tempfile.TemporaryDirectory() as home:

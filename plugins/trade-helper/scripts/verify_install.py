@@ -15,114 +15,15 @@ from typing import Any
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from trade_helper.card_app import CARD_MIME_TYPE, CARD_URI, _card_result
-from trade_helper.customer_list_app import CUSTOMER_LIST_MIME_TYPE, CUSTOMER_LIST_URI, _list_result
-from trade_helper.database import CustomerDatabase
-from trade_helper.email_card_app import EMAIL_PREVIEW_MIME_TYPE, EMAIL_PREVIEW_URI, _preview_result
+from trade_helper.card_app import CARD_MIME_TYPE, CARD_URI
+from trade_helper.customer_list_app import CUSTOMER_LIST_MIME_TYPE, CUSTOMER_LIST_URI
+from trade_helper.installation_contracts import APP_CALLABLE_TOOLS, EXPECTED_TOOLS, TOOL_RESOURCES
+from trade_helper.email_card_app import EMAIL_PREVIEW_MIME_TYPE, EMAIL_PREVIEW_URI
+from trade_helper.installation_markdown import check_markdown_fallback as _markdown_fallback_check
 
 
-EXPECTED_TOOLS = {
-    "customer_upsert",
-    "customer_search",
-    "customer_show",
-    "customer_update",
-    "customer_add_event",
-    "show_customer_card",
-    "refresh_customer_card",
-    "show_customer_list",
-    "refresh_customer_list",
-    "sample_email_preview",
-    "sample_email_revise",
-    "sample_email_get_preview",
-    "sample_email_send",
-    "lead_rank_candidates",
-}
-TOOL_RESOURCES = {
-    "customer_show": CARD_URI,
-    "show_customer_card": CARD_URI,
-    "refresh_customer_card": CARD_URI,
-    "show_customer_list": CUSTOMER_LIST_URI,
-    "refresh_customer_list": CUSTOMER_LIST_URI,
-    "sample_email_preview": EMAIL_PREVIEW_URI,
-    "sample_email_revise": EMAIL_PREVIEW_URI,
-    "sample_email_get_preview": EMAIL_PREVIEW_URI,
-    "sample_email_send": EMAIL_PREVIEW_URI,
-}
-APP_CALLABLE_TOOLS = {
-    "customer_update",
-    "customer_add_event",
-    "show_customer_card",
-    "refresh_customer_card",
-    "show_customer_list",
-    "refresh_customer_list",
-    "sample_email_revise",
-    "sample_email_get_preview",
-    "sample_email_send",
-}
 
 
-def _markdown_fallback_check() -> tuple[bool, list[str]]:
-    errors: list[str] = []
-    customer = {
-        "id": 1,
-        "name": "安装测试客户",
-        "company": "Trade Helper",
-        "email": "install-check@example.test",
-        "country": "China",
-        "city": "Shanghai",
-        "stage": "follow-up needed",
-        "priority": "high",
-        "interested_products": "Sample products",
-        "next_follow_up_at": "2026-07-14",
-        "tags": ["安装验收"],
-        "events": [{"event_at": "2026-07-13", "content": "Markdown fallback verified"}],
-    }
-    customer_result = _card_result(customer)
-    customer_text = customer_result.content[0].text
-    if not customer_text.startswith("## ") or "\n- " not in customer_text:
-        errors.append("客户降级输出不是可读的 Markdown 结构")
-    for expected in ("安装测试客户", "install-check@example.test", "Sample products", "下次跟进"):
-        if expected not in customer_text:
-            errors.append(f"客户 Markdown 输出缺少：{expected}")
-
-    with tempfile.TemporaryDirectory(prefix="trade-helper-list-fallback-") as home:
-        database = CustomerDatabase(Path(home) / "customers.sqlite")
-        database.upsert(customer)
-        list_result = _list_result(database, {"country": "China"})
-    list_text = list_result.content[0].text
-    if not list_text.startswith("## ") or "\n1. **" not in list_text:
-        errors.append("客户列表降级输出不是可读的 Markdown 结构")
-    for expected in ("客户列表", "安装测试客户", "install-check@example.test", "下次跟进"):
-        if expected not in list_text:
-            errors.append(f"客户列表 Markdown 输出缺少：{expected}")
-
-    plan = {
-        "plan_id": "install-check-plan",
-        "status": "previewed",
-        "expires_at": "2099-01-01 00:00:00",
-        "confirmation_token": "install-check-token",
-        "templates": {"subject": "Samples for {name}", "body": "Dear {name},\nPlease review the samples."},
-        "messages": [{
-            "name": "安装测试客户",
-            "company": "Trade Helper",
-            "email": "install-check@example.test",
-            "subject": "Samples for 安装测试客户",
-            "body": "Dear 安装测试客户,\nPlease review the samples.",
-        }],
-        "attachment": {
-            "file_count": 1,
-            "total_bytes": 2048,
-            "items": [{"name": "sample-one.jpg", "size": 2048}],
-        },
-    }
-    email_result = _preview_result(plan)
-    email_text = email_result.content[0].text
-    if not email_text.startswith("## ") or "\n### " not in email_text or "\n- " not in email_text:
-        errors.append("邮件降级输出不是可读的 Markdown 结构")
-    for expected in ("尚未发送", "install-check@example.test", "Please review the samples", "sample-one.jpg", "逐张添加"):
-        if expected not in email_text:
-            errors.append(f"邮件 Markdown 输出缺少：{expected}")
-    return not errors, errors
 
 
 async def _probe_server() -> dict[str, Any]:
@@ -138,6 +39,7 @@ async def _probe_server() -> dict[str, Any]:
         "lead_ranking": False,
         "lead_contact_enrichment": False,
         "markdown_fallback": False,
+        "workbench_status": False,
     }
     errors: list[str] = []
     tool_count = 0
@@ -167,7 +69,7 @@ async def _probe_server() -> dict[str, Any]:
             parameters = StdioServerParameters(
                 command=sys.executable,
                 args=["-m", "trade_helper.mcp_server"],
-                env={**os.environ, "TRADE_HELPER_HOME": home},
+                env={**os.environ, "TRADE_HELPER_HOME": home, "TRADE_HELPER_CONFIG": str(Path(home) / "config/trade-helper.json")},
             )
             async with stdio_client(parameters) as (read, write):
                 async with ClientSession(read, write) as session:
@@ -219,6 +121,11 @@ async def _probe_server() -> dict[str, Any]:
                             errors.append(f"卡片资源内容不完整：{uri}")
                             continue
                         checks[check_key] = True
+
+                    status_result = await session.call_tool("workbench_status")
+                    checks["workbench_status"] = not status_result.isError and (status_result.structuredContent or {}).get("status") == "stopped"
+                    if not checks["workbench_status"]:
+                        errors.append("工作台状态入口未返回预期结果")
 
                     lead_result = await session.call_tool("lead_rank_candidates", arguments={
                         "research_request": {

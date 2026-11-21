@@ -7,6 +7,7 @@ from .customer_list_app import register_customer_list
 from .database import CustomerDatabase
 from .email_card_app import register_email_preview_card
 from .lead_research import register_lead_research
+from .workbench_mcp import register_workbench
 
 
 def create_server() -> Any:
@@ -18,6 +19,7 @@ def create_server() -> Any:
     register_customer_list(server, database)
     register_email_preview_card(server, database)
     register_lead_research(server)
+    register_workbench(server)
 
     @server.tool()
     def customer_upsert(customer: dict[str, Any]) -> dict[str, Any]:

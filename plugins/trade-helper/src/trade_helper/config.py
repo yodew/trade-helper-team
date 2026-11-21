@@ -25,6 +25,7 @@ def default_config() -> dict[str, Any]:
         "logs_dir": str(root / "logs"),
         "backups_dir": str(root / "backups"),
         "default_language": "en",
+        "business_timezone": "Asia/Shanghai",
         "send_requires_preview": True,
         "record_send_events": True,
         "max_batch_recipients": 50,
@@ -76,9 +77,14 @@ def _restrict_private_file(path: Path) -> None:
 def write_smtp_config(payload: dict[str, Any]) -> Path:
     config = ensure_workspace()
     path = Path(str(config["smtp_config"])).expanduser()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    _restrict_private_file(path)
+    from pydantic import JsonValue, TypeAdapter
+    from .configuration_files import read_configuration, write_configuration
+    from .runtime_activity import runtime_activity_lock
+
+    with runtime_activity_lock():
+        original = read_configuration(path)
+        changes = TypeAdapter(dict[str, JsonValue]).validate_python(payload)
+        write_configuration(path, {**original.values, **changes}, original)
     return path
 
 

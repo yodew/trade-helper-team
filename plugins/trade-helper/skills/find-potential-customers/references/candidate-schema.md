@@ -125,3 +125,7 @@ Risk flags:
 - Mark public business contacts explicitly. Include their verification status and direct source page. Omit guessed contacts.
 - Complete `contact_research` for every candidate, even when no email is found.
 - Do not put aggregate market statistics inside an individual candidate. Cite them separately as market context in the final narrative.
+
+## Workbench file envelope
+
+For staging, save a JSON object of the form `{"research_request": {...}, "candidates": [...]}` containing the **original evidence input**. The workbench uses the same ranking function and persists the accepted sources and verification dates. Do not use the compact ranked tool output as input because it omits the evidence list. The research date is the original as-of date, not the date the file is staged.

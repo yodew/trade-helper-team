@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import smtplib
 import tempfile
 import unittest
 from pathlib import Path
@@ -37,7 +38,7 @@ class FakeSMTP:
         type(self).sent_count += 1
         type(self).last_message = message
         if type(self).fail_on == type(self).sent_count:
-            raise RuntimeError("simulated recipient failure")
+            raise smtplib.SMTPRecipientsRefused({"buyer@example.test": (550, b"simulated recipient refusal")})
 
 
 class TradeHelperTestCase(unittest.TestCase):

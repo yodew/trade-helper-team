@@ -31,7 +31,7 @@ def install_project(project: Path) -> None:
     shutil.copytree(project / "src" / "trade_helper", package_target)
     python = runtime_python()
     python.parent.mkdir(parents=True, exist_ok=True)
-    launcher = f'''#!/usr/bin/env python3
+    launcher = f'''#!{os.environ['FAKE_PYTHON']}
 import os
 import sys
 site = {str(package_target.parent)!r}
@@ -43,7 +43,15 @@ os.execv({os.environ["FAKE_PYTHON"]!r}, [{os.environ["FAKE_PYTHON"]!r}, *sys.arg
 
 
 def main() -> None:
-    args = sys.argv[1:]
+    args = [argument for argument in sys.argv[1:] if argument not in {"--no-config", "--no-cache"}]
+    if args == ["--version"]:
+        print("uv 0.13.1 (isolated test runtime)")
+        return
+    if args[:2] == ["python", "install"]:
+        return
+    if args[:2] == ["python", "find"]:
+        print(os.environ["FAKE_PYTHON"])
+        return
     if args and args[0] == "sync":
         install_project(project_from(args))
         return

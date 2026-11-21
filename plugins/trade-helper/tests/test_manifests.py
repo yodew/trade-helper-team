@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import unittest
 from pathlib import Path
 
@@ -20,7 +21,7 @@ class ClientManifestTestCase(unittest.TestCase):
             self.load("kimi.plugin.json"),
         ]
         self.assertEqual({"trade-helper"}, {manifest["name"] for manifest in manifests})
-        self.assertEqual({"0.3.2"}, {str(manifest["version"]).split("+", 1)[0] for manifest in manifests})
+        self.assertEqual({"1.0.0"}, {str(manifest["version"]).split("+", 1)[0] for manifest in manifests})
 
     def test_mcp_launchers_use_portable_python_bootstrap(self) -> None:
         shared = self.load(".mcp.json")["mcpServers"]["trade-helper"]
@@ -48,10 +49,16 @@ class ClientManifestTestCase(unittest.TestCase):
 
     def test_roadmap_names_current_release_and_next_task(self) -> None:
         roadmap = (ROOT / "ROADMAP.zh-CN.md").read_text(encoding="utf-8")
-        self.assertIn("当前开发版本：`0.3.3`", roadmap)
-        self.assertIn("下一执行任务：`TH-033-03`", roadmap)
-        for release in ("0.3.3", "0.4.0", "0.5.0", "1.0.0"):
-            self.assertIn(f"## {release}", roadmap)
+        development = re.search(r"当前开发版本：`([^`]+)`", roadmap)
+        pointer = re.search(r"下一执行任务：`([^`]+)`", roadmap)
+        self.assertIsNotNone(development)
+        self.assertIsNotNone(pointer)
+        self.assertIn(f"## {development.group(1)}", roadmap)
+        if pointer.group(1) == "无":
+            self.assertIn(f"当前稳定版本：`{development.group(1)}`", roadmap)
+            self.assertRegex(roadmap, r"(?m)^### \[x\] TH-100-04 ")
+        else:
+            self.assertRegex(roadmap, rf"(?m)^### \[[ ~!]\] {re.escape(pointer.group(1))} ")
 
     def test_codex_prompts_offer_first_use_initialization(self) -> None:
         prompts = self.load(".codex-plugin/plugin.json")["interface"]["defaultPrompt"]

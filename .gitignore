@@ -7,6 +7,7 @@ __pycache__/
 
 # uv / local virtual environments
 .venv/
+dist/
 
 # Trade Helper private runtime data
 .trade-helper/

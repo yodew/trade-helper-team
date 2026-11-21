@@ -48,3 +48,7 @@ Research current public B2B evidence and return a ranked candidate shortlist. Ke
 ## Output behavior
 
 Use the Markdown report returned by `lead_rank_candidates`. Keep source links clickable, show email-enrichment status, and surface evidence gaps. The tool's `structuredContent.ranked[]` also includes `verified_emails`, `contacts`, and `contact_research`; use those fields instead of reconstructing contacts from prose. Avoid raw JSON unless requested. After explicit import, report which candidates were added, merged, skipped, or left unchanged.
+
+## Workbench staging
+
+When the user asks to put researched leads in the workbench, save the complete evidence input as a local JSON object with `research_request` and `candidates` per the candidate schema. Use the verified Trade Helper runtime to run `python -m trade_helper.cli leads stage --input PATH`. Supply `--db PATH` if the workbench was opened with an explicit database. Read the JSON result and use `status`, `batch_id`, and `candidate_count`; staging is not customer creation. The user can also select the same research JSON under 潜客. Direct the user to the relevant batch and candidate, and let them review duplicates and evidence before confirming in the workbench. For this flow, do not call customer_upsert as a fallback for a blocked or unconfirmed promotion. The existing chat-only selection flow remains available when the user is not staging leads for the workbench.

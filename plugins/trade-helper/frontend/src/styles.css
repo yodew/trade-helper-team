@@ -1,0 +1,11 @@
+@import "./base.css";
+@import "./shell.css";
+@import "./table.css";
+@import "./detail.css";
+@import "./responsive.css";
+@import "./settings.css";
+
+@import "./assistant.css";
+@import "./leads.css";
+@import "./mail.css";
+@import "./import.css";

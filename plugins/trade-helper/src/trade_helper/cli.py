@@ -2,15 +2,22 @@ from __future__ import annotations
 
 import argparse
 import json
-import shutil
-import site
 import sys
+from dataclasses import asdict
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Sequence
 
 from . import __version__
-from .config import config_path, configured_path, ensure_workspace, load_config, write_smtp_template
+from .cli_arguments import register_business_commands
+from .maintenance_cli import register_data_commands
+from .workbench_cli import register_workbench_commands
+from .lead_workflow_cli import register_lead_commands
+from .customer_followups import FollowUpQuery, FollowUpView, select_followups
+from .healthcheck import healthcheck_result
+from .config import config_path, ensure_workspace, write_smtp_template
 from .database import CustomerDatabase, CustomerError
+from .diagnostics import run_diagnostics
 from .email_service import EmailPlanError, create_send_plan, revise_send_plan, send_plan
 from .smtp_setup import configure_email
 
@@ -84,116 +91,10 @@ def command_configure(args: argparse.Namespace) -> None:
         configure_email(test_connection=not args.skip_test)
 
 
-def healthcheck_result() -> dict[str, Any]:
-    result: dict[str, Any] = {
-        "status": "failed",
-        "version": __version__,
-        "clients": [],
-        "runtime": {
-            "status": "not_checked",
-            "python_version": sys.version.split()[0],
-            "uv_available": False,
-        },
-        "registration": {},
-        "verification": {"status": "not_run", "checks": {}, "paths": {}},
-        "warnings": [],
-        "errors": [],
-        "next_action": "repair",
-    }
-    checks: dict[str, bool] = {}
-    paths: dict[str, str] = {}
-    try:
-        config = ensure_workspace()
-    except Exception as exc:
-        result["errors"].append({
-            "code": "WORKSPACE_INIT_FAILED",
-            "message": f"工作目录初始化失败：{exc}",
-            "stage": "workspace",
-        })
-        return result
-
-    python_ok = sys.version_info >= (3, 10)
-    checks["python"] = python_ok
-    if not python_ok:
-        result["errors"].append({
-            "code": "PYTHON_UNSUPPORTED",
-            "message": "运行环境需要 Python 3.10 或更高版本。",
-            "stage": "runtime",
-        })
-    uv = shutil.which("uv")
-    if not uv:
-        home = Path.home()
-        candidates = [
-            Path(site.getuserbase()) / "bin" / "uv",
-            Path(site.getuserbase()) / "Scripts" / "uv.exe",
-            home / ".local" / "bin" / "uv",
-            *sorted((home / "Library" / "Python").glob("*/bin/uv"), reverse=True),
-            *sorted((home / "AppData" / "Roaming" / "Python").glob("Python*/Scripts/uv.exe"), reverse=True),
-        ]
-        uv = next((str(path) for path in candidates if path.is_file()), None)
-    result["runtime"].update({"status": "ready" if python_ok else "failed", "uv_available": bool(uv)})
-    if not uv:
-        result["warnings"].append({
-            "code": "UV_NOT_FOUND",
-            "message": "未找到 uv；已安装运行环境仍可使用。",
-        })
-    for key in ("workspace_dir", "outbox_dir", "logs_dir", "backups_dir"):
-        path = Path(str(config[key])).expanduser()
-        paths[key] = str(path)
-        try:
-            path.mkdir(parents=True, exist_ok=True)
-            probe = path / ".trade-helper-write-test"
-            probe.write_text("ok", encoding="utf-8")
-            probe.unlink()
-        except OSError as exc:
-            checks[key] = False
-            result["errors"].append({
-                "code": "WORKSPACE_PATH_NOT_WRITABLE",
-                "message": f"{key} 无法写入：{exc}",
-                "stage": "workspace",
-            })
-        else:
-            checks[key] = True
-    database = CustomerDatabase()
-    paths["customer_db"] = str(database.path)
-    try:
-        database.initialize()
-    except Exception as exc:
-        checks["database"] = False
-        result["errors"].append({
-            "code": "DATABASE_UNAVAILABLE",
-            "message": f"客户数据库不可用：{exc}",
-            "stage": "database",
-        })
-    else:
-        checks["database"] = True
-    smtp_path = configured_path("smtp_config")
-    paths["smtp_config"] = str(smtp_path)
-    checks["email_configured"] = smtp_path.exists()
-    result["verification"] = {
-        "status": "failed" if result["errors"] else "passed",
-        "checks": checks,
-        "paths": paths,
-    }
-    if result["errors"]:
-        return result
-    if smtp_path.exists():
-        result["status"] = "installed"
-        result["next_action"] = "none"
-    else:
-        result["status"] = "needs_email_setup"
-        result["warnings"].append({
-            "code": "EMAIL_NOT_CONFIGURED",
-            "message": "核心功能可用；发送邮件前需要配置邮箱授权码。",
-        })
-        result["next_action"] = "configure_email"
-    return result
-
-
 def command_healthcheck(args: argparse.Namespace) -> None:
     try:
         result = healthcheck_result()
-    except Exception as exc:
+    except Exception:  # noqa: BLE001  # BROAD_EXCEPT_OK: CLI boundary emits only a sanitized error.
         result = {
             "status": "failed",
             "version": __version__,
@@ -260,14 +161,23 @@ def command_customer(args: argparse.Namespace) -> None:
             customer = result["customers"][0]
         print(_customer_summary(customer, detailed=True))
     elif args.customer_command == "add-event":
-        print(_customer_summary(database.add_event(args.customer_id, args.type, args.content, args.event_at, args.next_follow_up_at), detailed=True))
+        print(_customer_summary(database.add_event(args.customer_id, args.type, args.content, args.event_at, args.next_follow_up_at, expected_updated_at=args.expected_updated_at), detailed=True))
     elif args.customer_command == "list-tags":
-        database.initialize()
-        with database.connect() as conn:
+        with database.connect(read_only=True) as conn:
             rows = conn.execute("SELECT tag,COUNT(*) AS count FROM customer_tags GROUP BY lower(tag) ORDER BY tag COLLATE NOCASE").fetchall()
         print("Customer tags:")
         for row in rows:
             print(f"- {row['tag']} ({row['count']})")
+    elif args.customer_command == "follow-ups":
+        query = FollowUpQuery(FollowUpView(args.view), datetime.now(timezone.utc), args.timezone or database.timezone_name, args.limit, args.offset)
+        with database.connect(read_only=True) as connection:
+            selection = select_followups(connection, query)
+        if args.json:
+            print(json.dumps(asdict(selection), ensure_ascii=False))
+        else:
+            print(f"跟进事项：{selection.total}；逾期 {selection.summary.overdue}，今日 {selection.summary.today}，未来7天 {selection.summary.next7}，日期待处理 {selection.summary.invalid}")
+            for customer_id in selection.customer_ids:
+                print(_customer_summary(database.get(customer_id)))
 
 
 def command_email(args: argparse.Namespace) -> None:
@@ -318,12 +228,6 @@ def command_email(args: argparse.Namespace) -> None:
         print(_json(send_plan(args.plan_id, args.confirmation_token, args.smtp_config, args.customer_db)))
 
 
-def _add_filters(parser: argparse.ArgumentParser) -> None:
-    for key in ("name", "company", "email", "phone", "whatsapp", "country", "region", "city", "source", "stage", "priority", "product", "target-price", "quantity", "packaging", "certification", "payment-terms", "trade-terms", "destination-port", "notes", "query"):
-        parser.add_argument("--" + key, dest=key.replace("-", "_"))
-    parser.add_argument("--tag", action="append")
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="trade-helper", description="Cross-client foreign trade assistant tools.")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -331,64 +235,20 @@ def build_parser() -> argparse.ArgumentParser:
     healthcheck = commands.add_parser("healthcheck")
     healthcheck.add_argument("--json", action="store_true", help="标准输出只返回机器可读结果")
     healthcheck.set_defaults(handler=command_healthcheck)
+    diagnostics = commands.add_parser("diagnostics", help="生成不含业务资料和密钥的诊断包")
+    diagnostics.add_argument("--output", type=Path, required=True, help="写入新的 ZIP 文件")
+    diagnostics.add_argument("--json", action="store_true", help="返回结构化结果")
+    diagnostics.set_defaults(handler=run_diagnostics)
     configure = commands.add_parser("configure", help="配置外贸助手")
     configure_commands = configure.add_subparsers(dest="configure_command", required=True)
     configure_email_parser = configure_commands.add_parser("email", help="配置并测试发件邮箱")
     configure_email_parser.add_argument("--skip-test", action="store_true", help="只保存配置，不测试连接")
     configure.set_defaults(handler=command_configure)
 
-    customer = commands.add_parser("customer")
-    customer.add_argument("--db", type=Path)
-    customer_commands = customer.add_subparsers(dest="customer_command", required=True)
-    customer_commands.add_parser("init")
-    upsert = customer_commands.add_parser("upsert")
-    source = upsert.add_mutually_exclusive_group(required=True)
-    source.add_argument("--data")
-    source.add_argument("--file", type=Path)
-    search = customer_commands.add_parser("search")
-    _add_filters(search)
-    search.add_argument("--limit", type=int, default=10)
-    search.add_argument("--offset", type=int, default=0)
-    show = customer_commands.add_parser("show")
-    show.add_argument("--customer-id", type=int)
-    _add_filters(show)
-    event = customer_commands.add_parser("add-event")
-    event.add_argument("--customer-id", type=int, required=True)
-    event.add_argument("--type", required=True)
-    event.add_argument("--content", required=True)
-    event.add_argument("--event-at")
-    event.add_argument("--next-follow-up-at")
-    customer_commands.add_parser("list-tags")
-    customer.set_defaults(handler=command_customer)
-
-    email = commands.add_parser("email")
-    email_commands = email.add_subparsers(dest="email_command", required=True)
-    preview = email_commands.add_parser("preview")
-    preview.add_argument("--sample-dir", type=Path, required=True)
-    preview.add_argument("--out-dir", type=Path)
-    preview.add_argument("--customer-db", type=Path)
-    preview.add_argument("--customer-id", action="append")
-    preview.add_argument("--include-all", action="store_true")
-    subjects = preview.add_mutually_exclusive_group(required=True)
-    subjects.add_argument("--subject-template")
-    subjects.add_argument("--subject-template-file", type=Path)
-    bodies = preview.add_mutually_exclusive_group(required=True)
-    bodies.add_argument("--body-template")
-    bodies.add_argument("--body-template-file", type=Path)
-    _add_filters(preview)
-    revise = email_commands.add_parser("revise")
-    revise.add_argument("--plan-id", required=True)
-    revise.add_argument("--customer-db", type=Path)
-    revise.add_argument("--subject-template")
-    revised_bodies = revise.add_mutually_exclusive_group(required=True)
-    revised_bodies.add_argument("--body-template")
-    revised_bodies.add_argument("--body-template-file", type=Path)
-    send = email_commands.add_parser("send")
-    send.add_argument("--plan-id", required=True)
-    send.add_argument("--confirmation-token", required=True)
-    send.add_argument("--smtp-config", type=Path)
-    send.add_argument("--customer-db", type=Path)
-    email.set_defaults(handler=command_email)
+    register_business_commands(commands, {"customer": command_customer, "email": command_email})
+    register_data_commands(commands)
+    register_workbench_commands(commands)
+    register_lead_commands(commands)
     return parser
 
 

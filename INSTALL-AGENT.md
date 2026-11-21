@@ -53,19 +53,19 @@ The repository homepage `https://github.com/yodew/trade-helper` is also a suppor
    ~/.trade-helper/source/plugins/trade-helper/skills/trade-helper-setup/SKILL.md
    ```
 
-6. From `~/.trade-helper/source/plugins/trade-helper`, run the installer in JSON mode. On macOS or Linux, use an available Python 3 command:
+6. From `~/.trade-helper/source/plugins/trade-helper`, use the managed bootstrap in JSON mode. No Python command on PATH is required. On macOS or Linux:
 
    ```bash
-   python3 scripts/install.py --client CLIENT --install-missing --json
+   sh scripts/bootstrap-run.sh --client CLIENT --install-missing --json
    ```
 
-   On Windows PowerShell, use `python` or the Python launcher:
+   On Windows PowerShell:
 
    ```powershell
-   py -3 scripts/install.py --client CLIENT --install-missing --json
+   & .\scripts\bootstrap-run.ps1 --client CLIENT --install-missing --json
    ```
 
-   The bootstrap interpreter must be Python 3.8 or newer; the installer provisions the managed project runtime. Replace `CLIENT` with the detected identifier. If the user explicitly requests more than one supported client, repeat `--client CLIENT`. Do not add `--configure-email` until the user explicitly agrees to configure email.
+   The bootstrap verifies pinned uv before execution and provisions managed Python in the Trade Helper directory. Replace `CLIENT` with the detected identifier; repeat `--client CLIENT` for multiple explicitly selected clients. Do not add `--configure-email` until the user explicitly agrees to configure email. Existing Python-based automation remains compatible with `python3 scripts/install.py --client CLIENT --install-missing --json`; its bootstrap interpreter must be Python 3.8 or newer.
 
 7. Read the single JSON object from stdout. Human and subprocess logs are on stderr. Use only these fields to decide the result:
 
@@ -135,4 +135,8 @@ The bootstrap keeps the repository in the same stable managed source directory a
 - Never treat a loaded Skill as proof that MCP registration succeeded.
 - Preserve existing client configuration and user data.
 - Keep raw confirmation tokens, internal plan identifiers and customer database contents out of normal responses.
-- The current bootstrap requires a usable Python command to start the installer. If Python is absent, report that exact prerequisite instead of pretending installation succeeded.
+- If Python is absent, use the managed bootstrap above rather than stopping at a system-Python prerequisite. A checksum or download failure is a failed installation; never bypass verification. Status and dry-run do not download dependencies. Version 1.0.0 is verified on macOS. Windows entry points remain available for existing workflows without platform acceptance for this release. Native-client checks use the installed managed runtime.
+
+## Lifecycle actions for an existing installation
+
+The installer also accepts `--action status|repair|update|uninstall`, with the same `--client CLIENT --json` result protocol. `status` is read-only; use it before changing an existing installation. `repair` returns `unchanged` when healthy. `update` verifies a new immutable runtime generation before changing the active selection. `uninstall` preserves all business data, email configuration, attachments, backups and runtimes; it removes only owned registrations and unmodified Skills for selected clients. Modified or custom entries are retained and reported. See the plugin's `INSTALL-RECOVERY.zh-CN.md` for statuses, rollback and configuration-preservation limits. Use a verified release archive to upgrade an existing managed installation.

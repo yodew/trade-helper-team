@@ -1,0 +1,25 @@
+.assistant-messages {
+  display: grid;
+  gap: var(--s8);
+}
+.assistant-messages:empty {
+  display: none;
+}
+.assistant-messages article {
+  min-width: 0;
+}
+.assistant-messages p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.assistant-messages h3,
+.assistant-approval h3 {
+  font-size: var(--text-section);
+  margin-bottom: var(--s3);
+}
+.assistant-approval {
+  display: grid;
+  gap: var(--s4);
+  padding-block: var(--s6);
+  border-block: 1px solid var(--line);
+}

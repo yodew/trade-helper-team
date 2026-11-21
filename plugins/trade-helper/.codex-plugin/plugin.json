@@ -1,6 +1,6 @@
 {
   "name": "trade-helper",
-  "version": "0.3.2+codex.20260722230239",
+  "version": "1.0.0",
   "description": "Foreign trade assistant for sample email drafting, customer management, and personalized sample email sending.",
   "author": {
     "name": "Trade Helper"
@@ -34,7 +34,8 @@
       "Record and search my foreign-trade customers.",
       "Find and verify recent potential buyers for my product before I add them.",
       "Draft an English sample email from this image folder.",
-      "Preview a sample email batch for selected customers."
+      "Preview a sample email batch for selected customers.",
+      "打开本地工作台，查看今日跟进。"
     ],
     "brandColor": "#0A3B78",
     "composerIcon": "./assets/trade-helper-icon.png",

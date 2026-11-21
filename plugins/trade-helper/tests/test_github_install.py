@@ -5,6 +5,7 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -48,6 +49,7 @@ class GitHubInstallTestCase(unittest.TestCase):
     def _write_fake_installer(self, marker: str) -> None:
         installer = self.origin / "plugins" / "trade-helper" / "scripts" / "install.py"
         installer.parent.mkdir(parents=True, exist_ok=True)
+        (installer.parent / "bootstrap-run.sh").write_text('#!/bin/sh\nexec "$FAKE_PYTHON" "$(dirname "$0")/install.py" "$@"\n', encoding="utf-8")
         installer.write_text(
             "from __future__ import annotations\n"
             "import json, os, sys\n"
@@ -75,6 +77,7 @@ class GitHubInstallTestCase(unittest.TestCase):
                 "TRADE_HELPER_REF": "main",
                 "TRADE_HELPER_SOURCE_DIR": str(self.source),
                 "FAKE_INSTALL_RECORD": str(self.record),
+                "FAKE_PYTHON": sys.executable,
             },
         )
 
@@ -143,8 +146,6 @@ class GitHubInstallTestCase(unittest.TestCase):
         self.assertIn(raw_base + "install-from-github.sh", readme)
         self.assertIn(raw_base + "install-from-github.ps1", readme)
         self.assertIn(raw_protocol, readme)
-        self.assertIn('scripts/install.py", "--install-missing"', powershell)
-        self.assertIn('$PythonPrefixArgs = @("-3")', powershell)
         self.assertIn("fetch --depth 1 origin", shell)
         self.assertIn("checkout --detach FETCH_HEAD", shell)
         self.assertIn("status --porcelain", shell)

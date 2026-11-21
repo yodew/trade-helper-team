@@ -115,7 +115,13 @@ Unknown placeholders are rejected. If a template uses a missing identity field s
 - Allow subject/body revision before sending and require confirmation of the latest revision.
 - Skip customers without an email address and report them.
 - Do not expose SMTP passwords in output.
+- If rendering exceeds the preview size limit or a placeholder is invalid, shorten the template or remove the invalid formatting and generate a new preview.
 - Reject symbolic links, paths outside the selected sample directory, oversized batches, and oversized attachments.
-- Treat each recipient as an independent delivery and record sent/failed status immediately.
+- Treat each recipient as an independent delivery. `sent` is acknowledged, `failed` is definitively refused, `pending` is unattempted. `sending` and `unknown` must be treated as uncertain. Plan status `needs_review` requires manual verification of the sender's mail records or with the mail provider; never automatically retry or create a replacement preview for uncertain recipients. The user must resolve uncertainty before explicitly selecting recipients for a new preview.
+- Never describe `partial`, `failed`, `sending`, or `needs_review` as successful completion. Report sent, failed, uncertain (`unknown` + `sending`) and unattempted counts separately. Reload the existing plan with its token to inspect results; inspection sends nothing. Do not retry the send after a transport error without inspecting the saved state.
 - Record a `sample_email_sent` event in the customer database after successful sends unless the user disables event recording.
 - Attach each eligible image separately; do not create a ZIP archive.
+
+## Workbench workflow
+
+For workbench users, point them to 邮件 for selecting customer records and a local sample-image folder. The workbench renders the full per-recipient preview using the shared email planner. After edits, generate a replacement preview and let the user confirm it in the workbench. Treat workbench confirmation as single-use. Use 投递历史 to inspect results, including after restart. Never re-send after a timeout or an uncertain outcome. Keep the existing tool-based preview and separate confirmation flow for customers who choose the chat or CLI path.

@@ -157,7 +157,7 @@ CUSTOMER_CARD_HTML = r"""
   }
   async function saveFollowup(customer) {
     const content = val("followup-content"); if (!content) { showNotice("请填写跟进内容", true); return; }
-    try { await window.openai.callTool("customer_add_event", { customer_id: latest.customer_id, event_type: "follow_up", content, next_follow_up_at: val("followup-date") }); await refresh(); showNotice("跟进已保存"); }
+    try { await window.openai.callTool("customer_add_event", { customer_id: latest.customer_id, event_type: "follow_up", content, next_follow_up_at: val("followup-date"), expected_updated_at: customer.updated_at || "" }); await refresh(); showNotice("跟进已保存"); }
     catch (error) { showNotice(`保存失败：${error?.message || error}`, true); }
   }
   function val(id) { return document.getElementById(id).value.trim(); }
@@ -334,9 +334,9 @@ def register_customer_card(server: FastMCP, database: CustomerDatabase) -> None:
         annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False, destructiveHint=False, idempotentHint=False),
         meta={"ui": {"visibility": ["model", "app"]}, "openai/widgetAccessible": True},
     )
-    def customer_add_event(customer_id: int, event_type: str, content: str, event_at: str = "", next_follow_up_at: str = "") -> dict[str, Any]:
+    def customer_add_event(customer_id: int, event_type: str, content: str, event_at: str = "", next_follow_up_at: str = "", expected_updated_at: str = "") -> dict[str, Any]:
         """Record an inquiry, quotation, sample, follow-up, shipment, complaint, or other customer event."""
-        return database.add_event(customer_id, event_type, content, event_at or None, next_follow_up_at or None)
+        return database.add_event(customer_id, event_type, content, event_at or None, next_follow_up_at or None, expected_updated_at=expected_updated_at)
 
     @server.tool(
         title="Show customer card",

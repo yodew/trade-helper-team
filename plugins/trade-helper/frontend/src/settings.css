@@ -1,0 +1,109 @@
+.settings-pane {
+  grid-column: 2 / -1;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+  padding: var(--s8) var(--s10);
+  scrollbar-color: var(--line) var(--surface);
+}
+.settings-content {
+  max-width: 880px;
+  margin-inline: auto;
+}
+.settings-content section {
+  padding-block: var(--s8);
+  border-bottom: 1px solid var(--line);
+}
+.settings-content section > * + *,
+.dialog-scroll > * + * {
+  margin-top: var(--s4);
+}
+.settings-content h2 {
+  font-size: var(--text-section);
+  line-height: 1.4;
+  margin-bottom: var(--s4);
+}
+.settings-facts {
+  display: grid;
+  grid-template-columns: 130px minmax(0, 1fr);
+  gap: var(--s3) var(--s6);
+  margin-bottom: 0;
+}
+.settings-facts dt {
+  color: var(--muted);
+}
+.settings-facts dd {
+  margin: 0;
+}
+.path {
+  overflow-wrap: anywhere;
+}
+.backup-list {
+  padding: 0;
+  list-style: none;
+}
+.backup-list li {
+  display: flex;
+  align-items: center;
+  gap: var(--s4);
+  justify-content: space-between;
+  padding-block: var(--s4);
+  border-bottom: 1px solid var(--line);
+}
+.backup-list li > div {
+  min-width: 0;
+}
+.counts-scroll {
+  overflow: auto;
+}
+.restore-counts {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.restore-counts th,
+.restore-counts td {
+  padding: var(--s3);
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.checkbox-line {
+  display: flex;
+  align-items: center;
+  min-height: var(--control);
+}
+.checkbox-line input {
+  width: 24px;
+  height: 24px;
+  min-height: 24px;
+  flex-shrink: 0;
+  accent-color: var(--primary);
+}
+@media (max-width: 640px) {
+  .settings-pane {
+    grid-column: 1 / -1;
+    padding: var(--s6) var(--s4);
+  }
+  .settings-facts {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s2);
+  }
+  .settings-facts dd {
+    margin-bottom: var(--s4);
+  }
+  .backup-list li {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}
+
+.busy-label {
+  display: inline-grid;
+}
+.busy-label > span {
+  grid-area: 1 / 1;
+}
+.busy-label > [aria-hidden="true"] {
+  visibility: hidden;
+}

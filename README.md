@@ -150,7 +150,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 ### 命令行
 
-当前安装入口需要系统可以启动 Python；插件业务运行时会安装到独立的受管环境，不修改系统 Python 包。
+本地安装入口已包含受管 uv/Python 引导，运行依赖保存在外贸助手受管工作区（默认 `~/.trade-helper`）。没有系统 Python 时，在插件目录使用 `sh scripts/bootstrap-run.sh --install-missing --json`；Windows 使用 `& .\scripts\bootstrap-run.ps1 --install-missing --json`。已有 Python 的自动化仍可使用下列旧命令。1.0.0 已在 Apple Silicon 的 macOS 上通过受管引导、升级、卸载和五个原生客户端的验收。本次平台验收范围为 macOS。
 
 ```bash
 cd plugins/trade-helper
