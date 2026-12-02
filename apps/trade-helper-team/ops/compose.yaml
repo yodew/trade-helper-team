@@ -1,0 +1,85 @@
+services:
+  proxy:
+    image: caddy:2
+    restart: unless-stopped
+    environment:
+      TRADE_HELPER_HOST: ${TRADE_HELPER_HOST:?Set the team hostname}
+    ports:
+      - "${TRADE_HELPER_BIND_IP:?Set the office LAN IP}:443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${TRADE_HELPER_DATA_DIR}/caddy:/data
+    depends_on:
+      web:
+        condition: service_healthy
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: trade_helper
+      POSTGRES_DB: trade_helper
+      POSTGRES_PASSWORD: ${TRADE_HELPER_DB_PASSWORD:?Set the database password}
+    volumes:
+      - ${TRADE_HELPER_DATA_DIR}/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "trade_helper", "-d", "trade_helper"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  migrate:
+    image: trade-helper-team:${TRADE_HELPER_RELEASE:-0.1.0}
+    build:
+      context: ..
+      dockerfile: ops/Dockerfile
+    command: ["alembic", "upgrade", "head"]
+    environment: &app-env
+      TRADE_HELPER_DATABASE_URL: postgresql+psycopg://trade_helper:${TRADE_HELPER_DB_PASSWORD}@db/trade_helper
+      TRADE_HELPER_RESOURCE_DIR: /data/resources
+      TRADE_HELPER_MAIL_KEY_FILE: /data/keys/mail.key
+      TRADE_HELPER_CODEX_URL: ${TRADE_HELPER_CODEX_URL:-}
+      TRADE_HELPER_CODEX_MODEL: ${TRADE_HELPER_CODEX_MODEL:-}
+    depends_on:
+      db:
+        condition: service_healthy
+  web:
+    image: trade-helper-team:${TRADE_HELPER_RELEASE:-0.1.0}
+    restart: unless-stopped
+    user: "${TRADE_HELPER_UID}:${TRADE_HELPER_GID}"
+    environment: *app-env
+    volumes:
+      - ${TRADE_HELPER_DATA_DIR}/resources:/data/resources
+      - ${TRADE_HELPER_DATA_DIR}/keys:/data/keys:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/ready', timeout=3).close()"]
+      interval: 3s
+      timeout: 4s
+      retries: 20
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+  worker:
+    image: trade-helper-team:${TRADE_HELPER_RELEASE:-0.1.0}
+    restart: unless-stopped
+    user: "${TRADE_HELPER_UID}:${TRADE_HELPER_GID}"
+    command: ["python", "-m", "trade_helper_team.supervisor"]
+    environment:
+      <<: *app-env
+      TRADE_HELPER_CODEX_TOKEN_FILE: ${TRADE_HELPER_CODEX_TOKEN_FILE:-}
+      TRADE_HELPER_BACKUP_DIR: /backups
+    volumes:
+      - ${TRADE_HELPER_DATA_DIR}/resources:/data/resources
+      - ${TRADE_HELPER_DATA_DIR}/keys:/data/keys:ro
+      - ${TRADE_HELPER_BACKUP_DIR}:/backups:ro
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  maintenance:
+    image: trade-helper-team:${TRADE_HELPER_RELEASE:-0.1.0}
+    profiles: ["maintenance"]
+    user: "${TRADE_HELPER_UID}:${TRADE_HELPER_GID}"
+    command: ["python", "-m", "trade_helper_team.backup"]
+    environment: *app-env
+    volumes:
+      - ${TRADE_HELPER_DATA_DIR}/resources:/data/resources
+      - ${TRADE_HELPER_BACKUP_DIR}:/backups

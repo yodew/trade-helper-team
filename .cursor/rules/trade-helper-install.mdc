@@ -1,6 +1,0 @@
----
-description: Install and maintain Trade Helper from its repository URL
-alwaysApply: true
----
-
-When the user supplies https://github.com/yodew/trade-helper or asks to install, initialize, configure, check, or repair Trade Helper, read /INSTALL-AGENT.md completely and follow it. Perform repository, terminal, MCP registration, and verification steps yourself when tools are available.

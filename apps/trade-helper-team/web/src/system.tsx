@@ -1,0 +1,88 @@
+import { useState } from 'react';
+import { Alert, Button, Descriptions, Progress, Segmented, Table, Tag } from 'antd';
+import { useQuery } from '@tanstack/react-query';
+import { z } from 'zod';
+import { api, errorText } from './api';
+
+const worker = z.object({ name: z.string(), last_seen: z.string() });
+const history = z.object({
+  day: z.string(), data_bytes: z.number(), data_free: z.number(),
+  backup_bytes: z.number().nullable(), backup_free: z.number().nullable(), sampled_at: z.string(),
+});
+const employee = z.object({
+  id: z.uuid(), display_name: z.string(), is_active: z.boolean(), resource_count: z.number(), bytes_used: z.number(),
+});
+const schema = z.object({
+  volume_total: z.number(), volume_free: z.number(), memory_percent: z.number(), cpu_percent: z.number(),
+  delivery_paused: z.boolean(), queued_deliveries: z.number(), uncertain_deliveries: z.number(),
+  assistant_queued: z.number(), assistant_runtime_configured: z.boolean(), workers: z.array(worker),
+  backup_volume: z.object({ online: z.boolean(), total_bytes: z.number(), free_bytes: z.number() }),
+  history: z.array(history), employee_usage: z.array(employee),
+  storage: z.object({ database_bytes: z.number(), public_bytes: z.number(), private_bytes: z.number(), incoming_attachment_bytes: z.number() }),
+  latest_backup: z.object({ snapshot: z.string(), action: z.string(), completed_at: z.string() }).nullable(),
+  mailbox_failures: z.number(), oldest_queued_at: z.string().nullable(),
+});
+const gib = (bytes: number) => `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
+
+export function SystemStatus() {
+  const [days, setDays] = useState<7 | 30>(7);
+  const status = useQuery({ queryKey: ['system-status'], refetchInterval: 15000, queryFn: async () =>
+    schema.parse(await api.get('/api/v1/system').json()) });
+  const data = status.data;
+  const free = data && data.volume_total ? (100 * data.volume_free / data.volume_total) : 0;
+  return <>
+    <div className="page-heading"><h1>系统状态</h1><Button onClick={() => void status.refetch()} loading={status.isFetching}>刷新</Button></div>
+    {status.isPending && <p>正在读取系统状态…</p>}
+    {status.isError && <Alert type="error" message={errorText(status.error)} />}
+    {data && <>
+      {free < 20 && <Alert type={free < 10 ? 'error' : 'warning'} message="数据卷可用空间不足" />}
+      {data.delivery_paused && <Alert type="warning" message="投递已暂停，核实恢复前的作业后在部署主机恢复队列。" />}
+      <section className="mail-panel">
+        <Descriptions column={{ xs: 1, sm: 2 }} items={[
+          { key: 'disk', label: '数据卷', children: <div><div>可用 {gib(data.volume_free)} / 总共 {gib(data.volume_total)}</div>
+            <Progress percent={Math.round(100 - free)} size="small" /></div> },
+          { key: 'cpu', label: '运行环境 CPU', children: `${data.cpu_percent}%` },
+          { key: 'memory', label: '运行环境内存', children: `${data.memory_percent}%` },
+          { key: 'queued', label: '待投递', children: data.queued_deliveries },
+          { key: 'uncertain', label: '邮件待核实', children: data.uncertain_deliveries },
+          { key: 'assistant', label: '助手待处理', children: data.assistant_queued },
+          { key: 'backup', label: '备份卷', children: data.backup_volume.online ? `可用 ${gib(data.backup_volume.free_bytes)} / 总共 ${gib(data.backup_volume.total_bytes)}` : '未配置或离线' },
+          { key: 'backup-check', label: '最近备份或恢复', children: data.latest_backup ?
+            `${new Date(data.latest_backup.completed_at).toLocaleString('zh-CN')} · ${data.latest_backup.action === 'restored' ? '已验证并恢复' : '已验证备份'}` : '暂无成功记录' },
+          { key: 'mailbox-issues', label: '收件同步异常', children: data.mailbox_failures },
+          { key: 'queue-age', label: '最早到期待投递', children: data.oldest_queued_at ? new Date(data.oldest_queued_at).toLocaleString('zh-CN') : '—' },
+        ]} />
+      </section>
+      <h2>应用存储</h2>
+      <Descriptions column={{ xs: 1, sm: 2 }} items={[
+        { key: 'database', label: '数据库', children: gib(data.storage.database_bytes) },
+        { key: 'public', label: '公共资源', children: gib(data.storage.public_bytes) },
+        { key: 'private', label: '个人资源', children: gib(data.storage.private_bytes) },
+        { key: 'incoming', label: '接收的邮件附件', children: gib(data.storage.incoming_attachment_bytes) },
+      ]} />
+      <h2>员工资源用量</h2>
+      <Table<z.infer<typeof employee>> rowKey="id" dataSource={data.employee_usage} pagination={{ pageSize: 10 }} columns={[
+        { title: '员工', render: (_, row) => row.display_name + (row.is_active ? '' : ' · 已停用') },
+        { title: '文件数', dataIndex: 'resource_count' },
+        { title: '用量', render: (_, row) => gib(row.bytes_used), sorter: (a, b) => a.bytes_used - b.bytes_used },
+      ]} />
+      <div className="page-heading"><h2>容量记录</h2><Segmented<7 | 30> value={days} onChange={setDays}
+        options={[{ value: 7, label: '7 天' }, { value: 30, label: '30 天' }]} /></div>
+      <Table<z.infer<typeof history>> rowKey="day" dataSource={data.history.slice(0, days)} pagination={{ pageSize: 7 }} scroll={{ x: 510 }} columns={[
+        { title: '日期', dataIndex: 'day' },
+        { title: '数据卷可用', render: (_, row) => gib(row.data_free) },
+        { title: '备份卷可用', render: (_, row) => row.backup_free === null ? '未采集' : gib(row.backup_free) },
+        { title: '采集时间', render: (_, row) => new Date(row.sampled_at).toLocaleString('zh-CN') },
+      ]} />
+      <h2>后台服务</h2>
+      <Table<z.infer<typeof worker>> rowKey="name" pagination={false} dataSource={data.workers}
+        locale={{ emptyText: '后台进程尚未报告状态' }} columns={[
+          { title: '服务', dataIndex: 'name' },
+          { title: '状态', render: (_, item) => <Tag color={Date.now() - Date.parse(item.last_seen) < 360000 ? 'success' : 'warning'}>
+            {Date.now() - Date.parse(item.last_seen) < 360000 ? '运行中' : '心跳超时'}
+          </Tag> },
+          { title: '最近心跳', render: (_, item) => new Date(item.last_seen).toLocaleString('zh-CN') },
+        ]} />
+    </>}
+  </>;
+}

@@ -1,7 +1,10 @@
-# Trade Helper Agent entry point
+# Trade Helper 团队版开发入口
 
-When the user provides the raw `INSTALL-AGENT.md` URL or `https://github.com/yodew/trade-helper` and asks to install Trade Helper, read `INSTALL-AGENT.md` completely and follow it. Fetch or clone the repository yourself when shell and network tools are available; do not ask a nontechnical user to clone the repository or run commands for you.
+本仓库用于开发独立运行的 Trade Helper 团队版。项目范围、架构、实施顺序和验收标准见 [团队版开发指引](apps/trade-helper-team/AGENTS.md)。
 
-When the repository is already local and the user asks to install, initialize, configure, check, or repair Trade Helper, read `INSTALL-AGENT.md` and `plugins/trade-helper/AGENTS.md` completely and follow them.
+在目标机器上安装、启动或验收时，使用 [Agent 安装手册](apps/trade-helper-team/ops/INSTALL-AGENT.md)。
 
-When the user asks to continue development, start the next iteration, or implement the next version, read `plugins/trade-helper/ROADMAP.zh-CN.md` completely. Work on the current version's first unfinished task in listed order, follow its acceptance criteria, and update the roadmap status and next-task pointer before finishing. Do not redesign the roadmap unless the user explicitly asks to change scope or priorities.
+- 团队网页是员工和超管的业务入口。客户、资源、邮箱、权限和审计由团队版后端管理。
+- 团队版维护邮件和潜客任务的指令、模板和输出校验，通过 Codex App Server 执行 AI 任务。潜客搜索由 AI 助手完成。
+- 个人工作台和旧 Trade Helper 插件均不在团队版交付范围内。旧版本仅供核对业务规则和历史数据格式。
+- 开发前读取团队版开发指引，并按 [首版迭代计划](apps/trade-helper-team/ITERATIONS.md) 和验收条件推进。

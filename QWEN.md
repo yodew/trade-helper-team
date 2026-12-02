@@ -1,5 +1,3 @@
-# Trade Helper instructions for Qwen Code
+# Qwen Code 项目指引
 
-When the user provides `https://github.com/yodew/trade-helper` or asks to install, initialize, check, configure or repair Trade Helper, read `INSTALL-AGENT.md` completely and follow it. Perform repository and terminal operations yourself when tools are available.
-
-For repository development and version iteration, follow `AGENTS.md` and `plugins/trade-helper/ROADMAP.zh-CN.md`.
+请阅读 [仓库开发入口](AGENTS.md) 和 [团队版开发指引](apps/trade-helper-team/AGENTS.md)。

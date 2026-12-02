@@ -1,4 +1,0 @@
-interface:
-  display_name: "寻找潜在客户"
-  short_description: "多渠道发现潜客并补全验证邮箱、联系方式与需求证据"
-  default_prompt: "Use $find-potential-customers to find recent buyers, verify each company, and complete its public business email and contact details before I choose which ones to add."

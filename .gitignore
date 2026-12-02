@@ -9,17 +9,8 @@ __pycache__/
 .venv/
 dist/
 
-# Trade Helper private runtime data
+# Local runtime data
 .trade-helper/
-plugins/trade-helper/**/data/*.sqlite
-plugins/trade-helper/**/data/*.sqlite-*
-skills/**/data/*.sqlite
-skills/**/data/*.sqlite-*
-plugins/trade-helper/**/config/*.json
-plugins/trade-helper/**/outbox/*
-!plugins/trade-helper/**/outbox/.gitkeep
-plugins/trade-helper/**/logs/*
-plugins/trade-helper/**/backups/*
 
 # Local credentials and environment files
 .env
@@ -32,3 +23,8 @@ smtp.json
 .DS_Store
 .idea/
 .vscode/
+
+# Web build and browser test output
+node_modules/
+test-results/
+playwright-report/
