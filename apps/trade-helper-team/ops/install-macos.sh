@@ -18,24 +18,35 @@ mkdir -p "$data_dir"/{postgres,socket,logs,caddy,release,services,bin}
 release="${TRADE_HELPER_RELEASE:-0.1.0}"
 backup_dir="${TRADE_HELPER_BACKUP_DIR:-$data_dir/backups}"
 server="$data_dir/release/server"
-if [[ -s "$data_dir/release-version" && "$(cat "$data_dir/release-version")" != "$release" ]]; then
+source "$app_dir/ops/upgrade-state.sh"
+load_upgrade_state
+previous=""
+if [[ -s "$data_dir/release-version" ]]; then
+  previous="$(cat "$data_dir/release-version")"
   export TRADE_HELPER_DATABASE_URL
   TRADE_HELPER_DATABASE_URL="$("$server/.venv/bin/python" -c 'from urllib.parse import quote; import sys; print("postgresql+psycopg:///" + quote(sys.argv[1]) + "?host=" + quote(sys.argv[2],safe=""))' "$account" "$data_dir/socket")"
-  export TRADE_HELPER_RESOURCE_DIR="$data_dir/resources"
-  previous_queue="$(cd "$server" && "$server/.venv/bin/python" -m trade_helper_team.queue_control status)"
-  (cd "$server" && "$server/.venv/bin/python" -m trade_helper_team.queue_control pause)
-  for role in proxy web worker; do
-    if sudo launchctl print "system/local.trade-helper-team.$role" >/dev/null 2>&1; then
-      sudo launchctl bootout "system/local.trade-helper-team.$role"
-    fi
-  done
-  backup_name="$(date -u +%Y%m%dT%H%M%SZ)-before-upgrade"
-  (cd "$server" && PATH="$pg_bin:$PATH" "$server/.venv/bin/python" -m trade_helper_team.backup create "$backup_dir/$backup_name" --offline)
-  printf '%s\n' "升级前备份：$backup_dir/$backup_name"
+fi
+if [[ -n "$previous" ]]; then
+  if [[ -z "$backup_name" ]] && { [[ "$previous" != "$release" ]] ||
+    ! (cd "$server" && "$server/.venv/bin/python" -c 'from trade_helper_team.operations import readiness; readiness()'); }; then
+    previous_queue="$(cd "$server" && "$server/.venv/bin/python" -m trade_helper_team.queue_control status)"
+    save_upgrade_state "$previous_queue"
+  fi
+  if [[ -n "$backup_name" && ! -d "$backup_dir/$backup_name" ]]; then
+    export TRADE_HELPER_RESOURCE_DIR="$data_dir/resources"
+    (cd "$server" && "$server/.venv/bin/python" -m trade_helper_team.queue_control pause)
+    for role in proxy web worker; do
+      if sudo launchctl print "system/local.trade-helper-team.$role" >/dev/null 2>&1; then
+        sudo launchctl bootout "system/local.trade-helper-team.$role"
+      fi
+    done
+    (cd "$server" && PATH="$pg_bin:$PATH" "$server/.venv/bin/python" -m trade_helper_team.backup create "$backup_dir/$backup_name" --offline)
+    printf '%s\n' "升级前备份：$backup_dir/$backup_name"
+  fi
 fi
 
-rsync -a --exclude=.venv --exclude=node_modules --exclude=dist --exclude=__pycache__   "$app_dir/server/" "$data_dir/release/server/"
-rsync -a --exclude=node_modules --exclude=dist --exclude=test-results   "$app_dir/web/" "$data_dir/release/web/"
+rsync -a --exclude='._*' --exclude=.DS_Store --exclude=.venv --exclude=node_modules --exclude=dist --exclude=__pycache__   "$app_dir/server/" "$data_dir/release/server/"
+rsync -a --exclude='._*' --exclude=.DS_Store --exclude=node_modules --exclude=dist --exclude=test-results   "$app_dir/web/" "$data_dir/release/web/"
 (
   cd "$data_dir/release/web"
   pnpm install --frozen-lockfile
@@ -102,7 +113,13 @@ load_service() {
     sudo launchctl bootout "system/$label"
   fi
   sudo install -m 0644 -o root -g wheel "$data_dir/services/$label.plist" "$target"
-  sudo launchctl bootstrap system "$target"
+  # bootout may return while launchd is still removing the previous job.
+  for _ in $(seq 1 20); do
+    if sudo launchctl bootstrap system "$target"; then return 0; fi
+    sleep 1
+  done
+  printf '%s\n' "无法注册 $label，请检查 $target 与系统日志" >&2
+  return 1
 }
 load_service db
 for _ in $(seq 1 60); do
@@ -118,14 +135,18 @@ load_service worker
 load_service proxy
 ready=0
 for _ in $(seq 1 30); do
-  if curl -fsS http://127.0.0.1:18080/api/v1/health/ready >/dev/null 2>&1; then ready=1; break; fi
+  if curl -fsS --connect-timeout 3 --noproxy '*' --cacert "$data_dir/caddy/caddy/pki/authorities/local/root.crt" \
+      --resolve "$host:8443:127.0.0.1" "https://$host:8443/api/v1/health/ready" >/dev/null 2>&1; then
+    ready=1
+    break
+  fi
   sleep 1
 done
 [[ "$ready" == 1 ]] || { printf '%s\n' "服务未就绪，请查看 $data_dir/logs" >&2; exit 1; }
 if [[ "${previous_queue:-}" == running ]]; then
   (cd "$server" && "$server/.venv/bin/python" -m trade_helper_team.queue_control resume)
 fi
-printf '%s\n' "$release" >"$data_dir/release-version"
+finish_upgrade
 printf '%s\n' "访问 https://$host:8443/setup" "根证书 $data_dir/caddy/caddy/pki/authorities/local/root.crt"
 if [[ -t 1 ]]; then
   (cd "$server" && "$server/.venv/bin/python" -m trade_helper_team.admin_setup) || true

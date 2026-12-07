@@ -1,10 +1,11 @@
 """Supervise the three task processes as one deployment service."""
 
+import logging
 import os
 import signal
 import subprocess
 import sys
-from contextlib import ExitStack
+from contextlib import suppress
 from time import sleep
 from typing import Final
 
@@ -17,7 +18,7 @@ MODULES: Final = ("mail_worker", "inbox_sync", "assistant_worker")
 
 
 def start() -> int:
-    """Wait for the release schema and restart the service if any worker exits."""
+    """Wait for the release schema and restart only the child process that exited."""
     stopping = False
 
     def stop(_signal: int, _frame: object) -> None:
@@ -37,30 +38,33 @@ def start() -> int:
             sleep(2)
     if stopping:
         return 0
-    with ExitStack() as cleanup:
-        workers = [
-            cleanup.enter_context(
-                subprocess.Popen(
+    workers: dict[str, subprocess.Popen[bytes]] = {}
+    try:
+        while not stopping:
+            for module in MODULES:
+                worker = workers.get(module)
+                if worker is not None and worker.poll() is None:
+                    continue
+                if worker is not None:
+                    logging.warning("%s exited with %s, restarting", module, worker.returncode)
+                workers[module] = subprocess.Popen(
                     [sys.executable, "-m", f"trade_helper_team.{module}"],
-                    env=os.environ,
                     start_new_session=True,
                 )
-            )
-            for module in MODULES
-        ]
-        try:
-            while not stopping and all(worker.poll() is None for worker in workers):
-                sleep(1)
-            return 0 if stopping else 1
-        finally:
-            for worker in workers:
-                if worker.poll() is None:
+            sleep(1)
+    finally:
+        for worker in workers.values():
+            if worker.poll() is None:
+                with suppress(ProcessLookupError):
                     os.killpg(worker.pid, signal.SIGTERM)
-            for worker in workers:
-                try:
-                    worker.wait(timeout=25)
-                except subprocess.TimeoutExpired:
+        for worker in workers.values():
+            try:
+                worker.wait(timeout=25)
+            except subprocess.TimeoutExpired:
+                with suppress(ProcessLookupError):
                     os.killpg(worker.pid, signal.SIGKILL)
+                worker.wait()
+    return 0
 
 
 if __name__ == "__main__":

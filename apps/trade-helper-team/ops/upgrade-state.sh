@@ -1,0 +1,33 @@
+# Shared by the Ubuntu and macOS installers. Call only in the target data directory.
+upgrade_state="$data_dir/upgrade-state"
+previous_queue=""
+backup_name=""
+
+load_upgrade_state() {
+  [[ -f "$upgrade_state" ]] || return 0
+  local target snapshot_root
+  {
+    read -r target
+    read -r previous_queue
+    read -r backup_name
+    read -r snapshot_root
+  } <"$upgrade_state"
+  if [[ "$target" != "$release" || "$snapshot_root" != "$backup_dir" || ! "$previous_queue" =~ ^(paused|running)$ ||
+        ! "$backup_name" =~ ^[0-9]{8}T[0-9]{6}Z-[a-zA-Z0-9]+-before-upgrade$ ]]; then
+    printf '%s\n' "存在未完成的升级。请使用原目标发布包继续，或在恢复备份后处理 $upgrade_state。" >&2
+    exit 1
+  fi
+}
+
+save_upgrade_state() {
+  previous_queue="$1"
+  backup_name="$(date -u +%Y%m%dT%H%M%SZ)-$$-before-upgrade"
+  printf '%s\n' "$release" "$previous_queue" "$backup_name" "$backup_dir" >"$upgrade_state.new"
+  mv "$upgrade_state.new" "$upgrade_state"
+}
+
+finish_upgrade() {
+  printf '%s\n' "$release" >"$data_dir/release-version.new"
+  mv "$data_dir/release-version.new" "$data_dir/release-version"
+  rm -f "$upgrade_state"
+}

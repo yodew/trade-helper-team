@@ -16,7 +16,10 @@ for directory in "$data_dir" "$backup_dir"; do
   fi
 done
 release="${TRADE_HELPER_RELEASE:-0.1.0}"
-[[ "$release" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$ ]] || exit 2
+if [[ -s "$data_dir/release-version" && "$release" == "$(cat "$data_dir/release-version")" && "$release" =~ -[0-9a-f]{32}$ ]]; then
+  release="${release%-*}"
+fi
+release="$(bash "$app_dir/ops/release-id.sh" "$release")"
 export TRADE_HELPER_BACKUP_DIR="$backup_dir" TRADE_HELPER_RELEASE="$release"
 if [[ -z "$host" ]]; then
   read -r -p '团队 HTTPS 主机名（员工设备须能解析）: ' host
@@ -59,7 +62,7 @@ if ! command -v docker >/dev/null || ! docker compose version >/dev/null 2>&1; t
 fi
 sudo systemctl enable --now docker
 docker_command=(docker)
-if ! docker info >/dev/null 2>&1; then docker_command=(sudo docker); fi
+if ! docker info >/dev/null 2>&1; then docker_command=(sudo --preserve-env=TRADE_HELPER_RELEASE docker); fi
 env_file="$data_dir/compose.env"
 if [[ ! -f "$env_file" ]]; then
   {
@@ -85,24 +88,32 @@ for key in TRADE_HELPER_CODEX_URL TRADE_HELPER_CODEX_TOKEN_FILE TRADE_HELPER_COD
   fi
 done
 compose=("${docker_command[@]}" compose --project-name trade-helper-team --env-file "$env_file" -f "$app_dir/ops/compose.yaml")
-if [[ -s "$data_dir/release-version" && "$(cat "$data_dir/release-version")" != "$release" ]]; then
-  previous="$(cat "$data_dir/release-version")"
-  previous_queue="$(TRADE_HELPER_RELEASE="$previous" "${compose[@]}" exec -T web python -m trade_helper_team.queue_control status)"
-  if ! TRADE_HELPER_RELEASE="$previous" "${compose[@]}" exec -T web python -m trade_helper_team.queue_control pause; then
-    printf '%s\n' '无法暂停旧版投递，请先恢复旧版服务' >&2
-    exit 1
+source "$app_dir/ops/upgrade-state.sh"
+load_upgrade_state
+previous=""
+if [[ -s "$data_dir/release-version" ]]; then previous="$(cat "$data_dir/release-version")"; fi
+if [[ -n "$previous" ]]; then
+  old_maintenance() {
+    TRADE_HELPER_RELEASE="$previous" "${compose[@]}" run -T --rm --no-deps maintenance python "$@"
+  }
+  if [[ -z "$backup_name" ]] && { [[ "$previous" != "$release" ]] ||
+    ! old_maintenance -c 'from trade_helper_team.operations import readiness; readiness()'; }; then
+    previous_queue="$(old_maintenance -m trade_helper_team.queue_control status)"
+    save_upgrade_state "$previous_queue"
   fi
-  TRADE_HELPER_RELEASE="$previous" "${compose[@]}" stop proxy web worker
-  backup_name="$(date -u +%Y%m%dT%H%M%SZ)-before-upgrade"
-  TRADE_HELPER_RELEASE="$previous" "${compose[@]}" run --rm --no-deps maintenance     python -m trade_helper_team.backup create "/backups/$backup_name" --offline
-  printf '%s\n' "升级前备份：$backup_dir/$backup_name"
+  if [[ -n "$backup_name" && ! -d "$backup_dir/$backup_name" ]]; then
+    old_maintenance -m trade_helper_team.queue_control pause
+    TRADE_HELPER_RELEASE="$previous" "${compose[@]}" stop proxy web worker
+    old_maintenance -m trade_helper_team.backup create "/backups/$backup_name" --offline
+    printf '%s\n' "升级前备份：$backup_dir/$backup_name"
+  fi
 fi
 "${compose[@]}" up -d --build
 ready=0
 ca="$data_dir/team-root.crt"
 for _ in $(seq 1 60); do
   if "${compose[@]}" exec -T proxy cat /data/caddy/pki/authorities/local/root.crt >"$ca.new" 2>/dev/null &&
-    curl -fsS --connect-timeout 3 --cacert "$ca.new" --resolve "$host:443:$bind_ip"       "https://$host/api/v1/health/ready" >/dev/null; then
+    curl -fsS --noproxy '*' --connect-timeout 3 --cacert "$ca.new" --resolve "$host:443:$bind_ip"       "https://$host/api/v1/health/ready" >/dev/null; then
     mv "$ca.new" "$ca"
     ready=1
     break
@@ -113,10 +124,10 @@ done
 if [[ "${previous_queue:-}" == running ]]; then
   "${compose[@]}" exec -T web python -m trade_helper_team.queue_control resume
 fi
-printf '%s\n' "$release" >"$data_dir/release-version"
 sed '/^TRADE_HELPER_RELEASE=/d' "$env_file" >"$env_file.new"
 printf 'TRADE_HELPER_RELEASE=%s\n' "$release" >>"$env_file.new"
 mv "$env_file.new" "$env_file"
+finish_upgrade
 printf '%s\n' "访问 https://$host/setup" "根证书 $ca"
 if [[ -t 1 ]]; then
   "${compose[@]}" exec web python -m trade_helper_team.admin_setup || true
