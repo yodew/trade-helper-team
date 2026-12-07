@@ -47,6 +47,13 @@ class MailboxUpdate(MailboxFields):
     )
 
 
+class DeliveryLimits(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    send_interval_seconds: Annotated[int, Field(ge=0, le=3600)] = 0
+    daily_send_limit: Annotated[int, Field(ge=1, le=10000)] | None = None
+
+
 class Recipient(BaseModel):
     """One selected address from an owned customer."""
 
@@ -94,6 +101,13 @@ class AttachmentSnapshot(BaseModel):
     sha256: str
 
 
+class Reconciliation(BaseModel):
+    actor: str
+    accepted: bool
+    evidence: str
+    created_at: AwareDatetime
+
+
 class Delivery(BaseModel):
     """One immutable message and its current delivery status."""
 
@@ -105,6 +119,7 @@ class Delivery(BaseModel):
     body: str
     attachments: tuple[AttachmentSnapshot, ...]
     status: DeliveryStatus
+    reconciliation: Reconciliation | None = None
     reason: str | None
 
 

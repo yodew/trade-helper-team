@@ -128,7 +128,7 @@ def record(
                 VALUES(:account,:key,:validity,:uid,now(),now(),:reason)
                 ON CONFLICT (account_id) DO UPDATE SET mailbox_key=EXCLUDED.mailbox_key,
                     uid_validity=EXCLUDED.uid_validity,last_uid=EXCLUDED.last_uid,last_attempt=now(),
-                    last_success=now(),reason=EXCLUDED.reason
+                    last_success=now(),consecutive_failures=0,reason=EXCLUDED.reason
             """),
             values,
         )
@@ -206,11 +206,14 @@ def report_failure(mailbox: IncomingMailbox) -> None:
     with database().begin() as connection:
         connection.execute(
             text("""
-                INSERT INTO inbox_sync(account_id,mailbox_key,last_attempt,reason)
-                VALUES(:account,:key,now(),'imap_unavailable')
-                ON CONFLICT (account_id) DO UPDATE SET last_attempt=now(),reason=EXCLUDED.reason
+                INSERT INTO inbox_sync(account_id,mailbox_key,last_attempt,reason,consecutive_failures)
+                SELECT account_id,:key,now(),'imap_unavailable',1 FROM mailboxes
+                WHERE account_id=:account AND version=:version
+                ON CONFLICT (account_id) DO UPDATE SET last_attempt=now(),reason=EXCLUDED.reason,
+                    consecutive_failures=CASE WHEN inbox_sync.mailbox_key=EXCLUDED.mailbox_key
+                        THEN inbox_sync.consecutive_failures+1 ELSE 1 END
             """),
-            {"account": mailbox.account_id, "key": mailbox.key},
+            {"account": mailbox.account_id, "key": mailbox.key, "version": mailbox.version},
         )
 
 

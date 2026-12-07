@@ -17,6 +17,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from .database import database
+from .delivery_rules import ATTEMPTS, WAIT_REASON, contact_is_stopped, lock_contact_address
 from .mail_crypto import open_password
 from .mail_models import AttachmentSnapshot
 from .operations import heartbeat
@@ -63,7 +64,7 @@ def claim(connection: Connection) -> DeliveryJob | None:
         return None
     row = (
         connection.execute(
-            text("""
+            text(f"""
             SELECT d.id,b.account_id,b.sender,b.sender_name,d.recipient,d.subject,d.body,d.attachments,d.in_reply_to,
                 m.smtp_host,m.smtp_port,m.username,m.encrypted_password,
                 a.is_active AND m.version=b.mailbox_version AND c.owner_id=b.account_id AND
@@ -72,7 +73,10 @@ def claim(connection: Connection) -> DeliveryJob | None:
             FROM mail_deliveries AS d JOIN mail_batches AS b ON b.id=d.batch_id
             JOIN accounts AS a ON a.id=b.account_id JOIN customers AS c ON c.id=d.customer_id
             LEFT JOIN mailboxes AS m ON m.account_id=b.account_id
+            LEFT JOIN mail_contact_preferences AS preference ON preference.address_key=lower(d.recipient)
+            {ATTEMPTS}
             WHERE d.status='queued' AND b.confirmed_at IS NOT NULL AND b.scheduled_at<=now()
+                AND (preference.stopped OR ({WAIT_REASON}) IS NULL)
             ORDER BY b.scheduled_at,d.id LIMIT 1 FOR UPDATE OF d,a,c SKIP LOCKED
         """),
         )
@@ -81,9 +85,18 @@ def claim(connection: Connection) -> DeliveryJob | None:
     )
     if row is None:
         return None
+    lock_contact_address(connection, row["recipient"])
+    if contact_is_stopped(connection, row["recipient"]):
+        connection.execute(text("""
+            UPDATE mail_deliveries SET status='cancelled',reason='contact_stopped',finished_at=now() WHERE id=:id
+        """), {"id": row["id"]})
+        return None
     status = "sending" if row["valid"] else "frozen"
     connection.execute(
-        text("UPDATE mail_deliveries SET status=:status,reason=:reason WHERE id=:id"),
+        text("""
+            UPDATE mail_deliveries SET status=:status,reason=:reason,
+                started_at=CASE WHEN CAST(:status AS varchar)='sending' THEN now() ELSE started_at END WHERE id=:id
+        """),
         {
             "status": status,
             "id": row["id"],
@@ -155,13 +168,14 @@ def deliver(job: DeliveryJob) -> Result:
     return Result("sent")
 
 
-def finish_delivery(connection: Connection, job_id: UUID, result: Result) -> None:
+def finish_delivery(connection: Connection, job_id: UUID, result: Result, *,
+                    previous: Literal["sending", "uncertain"] = "sending") -> None:
     """Record the transport verdict and corresponding customer activity together."""
     connection.execute(
         text("""
             WITH finished AS (
                 UPDATE mail_deliveries SET status=:status,reason=:reason,finished_at=now()
-                WHERE id=:id AND status='sending'
+                WHERE id=:id AND status=:previous
                 RETURNING id,batch_id,customer_id,recipient,finished_at,status,is_reply
             )
             INSERT INTO customer_follow_ups(id,customer_id,actor_id,body,created_at,mail_delivery_id,event_type)
@@ -172,7 +186,7 @@ def finish_delivery(connection: Connection, job_id: UUID, result: Result) -> Non
             WHERE d.status='sent'
             ON CONFLICT (mail_delivery_id) DO NOTHING
         """),
-        {"id": job_id, "status": result.status, "reason": result.reason},
+        {"id": job_id, "status": result.status, "reason": result.reason, "previous": previous},
     )
 
 

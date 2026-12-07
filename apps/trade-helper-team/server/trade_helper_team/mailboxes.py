@@ -6,8 +6,9 @@ from sqlalchemy.engine import Connection
 
 from .accounts import Account, CsrfHeader, SessionCookie, current_account
 from .database import database
+from .mail_connection import ConnectionCheck, Protocol, check_connection
 from .mail_crypto import seal
-from .mail_models import MailboxFields, MailboxUpdate
+from .mail_models import DeliveryLimits, MailboxFields, MailboxUpdate
 
 router = APIRouter(prefix="/api/v1/mail")
 
@@ -87,3 +88,43 @@ def update_mailbox(
             | {"id": actor.id, "encrypted": encrypted},
         )
     return MailboxFields.model_validate(fields.model_dump(exclude={"password"}))
+
+
+@router.post("/mailbox/check/{protocol}")
+def probe_mailbox(protocol: Protocol, session: SessionCookie = None,
+                  csrf: CsrfHeader = None) -> ConnectionCheck:
+    """Run the requested check using the employee's saved configuration."""
+    with database().connect() as connection:
+        actor = mail_employee(connection, session, csrf, write=True)
+        row = connection.execute(text("""
+            SELECT smtp_host,smtp_port,imap_host,username,encrypted_password
+            FROM mailboxes WHERE account_id=:id
+        """), {"id": actor.id}).mappings().one_or_none()
+    if row is None:
+        raise HTTPException(422, "Configure a mailbox first")
+    host = row["smtp_host"] if protocol == "smtp" else row["imap_host"]
+    return check_connection(protocol, actor.id, host, row["smtp_port"], row["username"], row["encrypted_password"])
+
+
+@router.get("/mailbox/limits")
+def delivery_limits(session: SessionCookie = None) -> DeliveryLimits:
+    with database().connect() as connection:
+        actor = mail_employee(connection, session)
+        row = connection.execute(text("""
+            SELECT send_interval_seconds,daily_send_limit FROM mailboxes WHERE account_id=:id
+        """), {"id": actor.id}).mappings().one_or_none()
+    return DeliveryLimits.model_validate(row) if row else DeliveryLimits()
+
+
+@router.put("/mailbox/limits")
+def update_delivery_limits(fields: DeliveryLimits, session: SessionCookie = None,
+                           csrf: CsrfHeader = None) -> DeliveryLimits:
+    with database().begin() as connection:
+        actor = mail_employee(connection, session, csrf, write=True)
+        saved = connection.execute(text("""
+            UPDATE mailboxes SET send_interval_seconds=:send_interval_seconds,
+                daily_send_limit=:daily_send_limit WHERE account_id=:id RETURNING account_id
+        """), fields.model_dump() | {"id": actor.id}).scalar_one_or_none()
+        if saved is None:
+            raise HTTPException(422, "Configure a mailbox first")
+    return fields

@@ -115,7 +115,9 @@ class SystemStatus(BaseModel):
     storage: StorageUsage
     employee_usage: tuple[EmployeeUsage, ...]
     latest_backup: BackupStatus | None
+    latest_verified_backup_at: datetime | None
     mailbox_failures: int
+    repeated_mailbox_failures: int
     oldest_queued_at: datetime | None
 
 
@@ -201,6 +203,9 @@ def system_status(session: SessionCookie = None) -> SystemStatus:
             connection.execute(
                 text("""
             SELECT (SELECT count(*) FROM inbox_sync WHERE reason='imap_unavailable') AS mailbox_failures,
+                (SELECT count(*) FROM inbox_sync s JOIN accounts a ON a.id=s.account_id
+                    WHERE a.is_active AND s.consecutive_failures>=3) AS repeated_mailbox_failures,
+                (SELECT max(completed_at) FROM backup_events WHERE action='created') AS latest_verified_backup_at,
                 (SELECT min(b.scheduled_at) FROM mail_batches AS b JOIN mail_deliveries AS d ON d.batch_id=b.id
                     WHERE d.status='queued' AND b.scheduled_at<=now()) AS oldest_queued_at
         """)

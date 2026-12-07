@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { verifyMailWorkflow } from './mail-acceptance';
 import { Buffer } from 'node:buffer';
 import { execFileSync } from 'node:child_process';
 
@@ -7,7 +8,7 @@ const password = 'Pass-123';
 const pixels = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aEeoAAAAASUVORK5CYII=', 'base64');
 
 test('administrator and employee use the resource workspace with isolated access', async ({ browser }, evidence) => {
-  test.setTimeout(60000);
+  test.setTimeout(120000);
   const admin = await browser.newPage({ baseURL, viewport: { width: 1440, height: 900 } });
   const employee = await browser.newPage({ baseURL, viewport: { width: 390, height: 844 } });
   const setupToken = process.env['TRADE_HELPER_BROWSER_SETUP_TOKEN'];
@@ -45,6 +46,7 @@ test('administrator and employee use the resource workspace with isolated access
   await expect(employee.getByRole('heading', { name: '今日跟进', exact: true })).toBeVisible();
   await expect(employee.getByRole('link', { name: '员工管理' })).toHaveCount(0);
 
+  await employee.bringToFront();
   await employee.getByRole('link', { name: '个人资源' }).click();
   await employee.getByRole('button', { name: '上传资源' }).click();
   const upload = employee.getByRole('dialog', { name: '上传资源' });
@@ -53,13 +55,16 @@ test('administrator and employee use the resource workspace with isolated access
   await upload.getByRole('button', { name: '保存', exact: true }).click();
   const file = employee.getByRole('link', { name: '下载' });
   await expect(upload).toBeHidden();
+  await expect(employee.locator('.ant-modal-wrap:visible')).toHaveCount(0);
   await expect(file).toBeVisible();
   await expect(employee.getByTitle('米白色样品，型号 CT-08', { exact: true })).toBeVisible();
   await employee.getByRole('button', { name: '编辑', exact: true }).click();
   const editResource = employee.getByRole('dialog', { name: '编辑资源' });
+  await expect(editResource).toBeVisible();
+  await expect(editResource).not.toHaveClass(/ant-zoom-enter/);
   await expect(editResource.getByLabel('描述', { exact: true })).toHaveValue('米白色样品，型号 CT-08');
   await editResource.getByLabel('描述', { exact: true }).fill('确认型号 CT-08');
-  await editResource.getByRole('button', { name: /^保\s*存$/ }).click();
+  await editResource.locator('.ant-modal-footer .ant-btn-primary').click({ timeout: 5_000 });
   await expect(employee.getByTitle('确认型号 CT-08', { exact: true })).toBeVisible();
   const href = await file.getAttribute('href');
   expect(href).toBeTruthy();
@@ -115,11 +120,18 @@ test('administrator and employee use the resource workspace with isolated access
   await expect(customerForm).toBeHidden();
   await employee.getByRole('button', { name: '华海样品', exact: true }).click();
   const details = employee.getByRole('dialog', { name: '华海样品' });
+  await details.getByRole('tab', { name: '跟进', exact: true }).click();
   await details.getByRole('combobox', { name: '事件类型' }).click();
   await employee.getByRole('option', { name: '电话', exact: true }).click();
   await details.getByLabel('跟进内容').fill('已确认样品需求');
   await details.getByRole('button', { name: '记录跟进' }).click();
   await expect(details.getByText('已确认样品需求')).toBeVisible();
+  await details.getByLabel('下次跟进', {exact:true}).fill('2035-01-05T10:30');
+  const reminderSaved = employee.waitForResponse(response => response.url().endsWith('/reminder') && response.ok());
+  await details.getByRole('button',{name:'保存提醒'}).click();
+  await reminderSaved;
+  await expect(details.getByText('已确认样品需求')).toHaveCount(1);
+  await employee.screenshot({path:evidence.outputPath('customer-follow-up-detail.png'),animations:'disabled'});
   await details.getByRole('button', { name: /关闭|close/i }).click();
   await expect(details).toBeHidden();
   await employee.getByRole('link', { name: '今日跟进', exact: true }).click();
@@ -183,7 +195,7 @@ test('administrator and employee use the resource workspace with isolated access
   const desktop = employee.viewportSize();
   await employee.setViewportSize({ width: 390, height: 844 });
   await expect(tagFilter).toBeVisible();
-  expect(await employee.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await expect.poll(() => employee.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   await employee.screenshot({ path: evidence.outputPath('customers-tag-filter-mobile.png'), animations: 'disabled' });
   if (desktop) await employee.setViewportSize(desktop);
   const uploads = await Promise.all([
@@ -229,10 +241,15 @@ test('administrator and employee use the resource workspace with isolated access
   await receiver.getByRole('link', { name: '客户', exact: true }).click();
   await receiver.getByRole('button', { name: '华海样品', exact: true }).click();
   await expect(receiver.getByRole('dialog', { name: '华海样品' }).getByText('重点采购', { exact: true })).toBeVisible();
+  await receiver.getByRole('dialog', { name: '华海样品' }).getByRole('tab', {name:'跟进',exact:true}).click();
   await expect(receiver.getByRole('dialog', { name: '华海样品' }).getByText('已确认样品需求', { exact: true })).toBeVisible();
 
-  await receiver.getByRole('dialog', { name: '华海样品' }).getByRole('button', { name: /关闭|close/i }).click();
-  await receiver.getByRole('link', { name: '邮件', exact: true }).click();
+  await receiver.getByRole('dialog', { name: '华海样品' }).getByRole('tab', {name:'邮件',exact:true}).click();
+  await expect(receiver.getByRole('dialog', { name: '华海样品' }).getByText('暂无相关邮件')).toBeVisible();
+  await receiver.getByRole('dialog', { name: '华海样品' }).getByRole('tab', {name:'资料',exact:true}).click();
+  await receiver.getByRole('link', {name:'写邮件',exact:true}).click();
+  await expect(receiver.getByText('华海样品 · 采购 <buyer@example.com>', {exact:true})).toBeVisible();
+  await receiver.getByRole('button', {name:'新建草稿',exact:true}).click();
   await receiver.getByRole('tab', { name: '邮箱设置' }).click();
   await receiver.getByLabel('邮箱地址').fill('sender@example.com');
   await receiver.getByLabel('发件人名称').fill('样品业务');
@@ -242,6 +259,15 @@ test('administrator and employee use the resource workspace with isolated access
   await receiver.getByLabel('IMAP 主机').fill('imap.example.com');
   await receiver.getByRole('button', { name: '保存邮箱设置' }).click();
   await expect(receiver.getByText('邮箱设置已保存')).toBeVisible();
+  await receiver.route('**/api/v1/mail/mailbox/check/imap', route => route.fulfill({json:{ok:false,stage:'authentication'}}));
+  await receiver.getByRole('button',{name:'测试收件'}).click();
+  await expect(receiver.getByText('收件失败 · 邮箱鉴权')).toBeVisible();
+  await receiver.screenshot({path:evidence.outputPath('mailbox-controls-desktop.png'),animations:'disabled'});
+  const mailViewport = receiver.viewportSize();
+  await receiver.setViewportSize({width:390,height:844});
+  await expect.poll(() => receiver.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await receiver.screenshot({path:evidence.outputPath('mailbox-controls-mobile.png'),animations:'disabled'});
+  if (mailViewport) await receiver.setViewportSize(mailViewport);
   await receiver.getByRole('tab', { name: '撰写邮件' }).click();
   const matchesTag = receiver.waitForResponse((response) => {
     const url = new URL(response.url());
@@ -403,6 +429,8 @@ test('administrator and employee use the resource workspace with isolated access
   const assigned = receiver.getByRole('row', { name: /A Textile Company/ });
   await expect(assigned.getByText('a@textile.example')).toBeVisible();
   await receiver.screenshot({ path: evidence.outputPath('employee-contacts.png'), animations: 'disabled' });
+
+  await verifyMailWorkflow(receiver, receiverHeader, evidence);
 
   await admin.getByRole('button', { name: '退出登录' }).click();
   await expect(admin).toHaveURL(/\/login$/, { timeout: 2000 });

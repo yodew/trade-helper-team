@@ -38,6 +38,7 @@ class Draft(BaseModel):
 
 @router.get("")
 def list_drafts(
+    limit: Annotated[int, Query(ge=1, le=100)] = 25,
     session: SessionCookie = None, offset: Annotated[int, Query(ge=0)] = 0
 ) -> list[Draft]:
     """List drafts in most recently edited order."""
@@ -46,9 +47,9 @@ def list_drafts(
         rows = connection.execute(
             text("""
                 SELECT id,version,content,updated_at FROM mail_drafts WHERE account_id=:id
-                ORDER BY updated_at DESC,id LIMIT 25 OFFSET :offset
+                ORDER BY updated_at DESC,id LIMIT :limit OFFSET :offset
             """),
-            {"id": actor.id, "offset": offset},
+            {"id": actor.id, "limit": limit, "offset": offset},
         ).mappings()
         return [Draft.model_validate(row) for row in rows]
 
@@ -77,6 +78,18 @@ def create_draft(
             .mappings()
             .one()
         )
+        return Draft.model_validate(row)
+
+
+@router.get("/{draft_id}")
+def read_draft(draft_id: UUID, session: SessionCookie = None) -> Draft:
+    with database().connect() as connection:
+        actor = mail_employee(connection, session)
+        row = connection.execute(text("""
+            SELECT id,version,content,updated_at FROM mail_drafts WHERE id=:id AND account_id=:actor
+        """), {"id": draft_id, "actor": actor.id}).mappings().one_or_none()
+        if row is None:
+            raise HTTPException(404, "Draft not found")
         return Draft.model_validate(row)
 
 

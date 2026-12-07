@@ -169,7 +169,7 @@ def test_initialization_and_employee_session_lifecycle(
             monkeypatch.setenv("TRADE_HELPER_MAIL_KEY_FILE", str(mail_key))
             verify_lead_retry(admin, colleague)
             verify_lead_review(admin, employee, colleague)
-            verify_mail_queue(admin, employee, colleague)
+            verify_mail_queue(admin, employee, colleague, worker | {"password": password})
             verify_legacy_import(tmp_path)
 
 
@@ -302,7 +302,7 @@ def verify_resource_access(
 
 
 def verify_mail_queue(
-    admin: TestClient, employee: TestClient, colleague: TestClient
+    admin: TestClient, employee: TestClient, colleague: TestClient, employee_login: dict[str,str]
 ) -> None:
     employee_csrf = {"X-CSRF-Token": employee.cookies["__Host-team-csrf"]}
     admin_csrf = {"X-CSRF-Token": admin.cookies["__Host-team-csrf"]}
@@ -563,6 +563,69 @@ def verify_mail_queue(
     apply("resume")
     with database().begin() as connection:
         assert claim(connection) is None
+
+    assert employee.post("/api/v1/auth/login", json=employee_login).status_code == 200
+    employee_csrf = {"X-CSRF-Token": employee.cookies["__Host-team-csrf"]}
+    limits_path = "/api/v1/mail/mailbox/limits"
+    assert employee.put(limits_path, headers=employee_csrf, json={"daily_send_limit": 1}).status_code == 200
+    assert employee.get(limits_path).json()["daily_send_limit"] == 1
+    queued = employee.post("/api/v1/mail/previews", headers=employee_csrf, json=payload).json()
+    assert employee.post(f"/api/v1/mail/previews/{queued['id']}/confirm", headers=employee_csrf).status_code == 200
+    with database().begin() as connection:
+        assert claim(connection) is None
+    queued_path = f"/api/v1/mail/batches/{queued['id']}"
+    assert employee.get(queued_path).json()["deliveries"][0]["reason"] == "daily_limit"
+
+    preference_path = f"{customer_path}/contact-preferences"
+    stop = {"email": "buyer@example.com", "stopped": True}
+    assert colleague.put(preference_path, headers={"X-CSRF-Token": colleague.cookies["__Host-team-csrf"]}, json=stop).status_code == 404
+    assert employee.put(preference_path, headers=employee_csrf, json=stop).status_code == 200
+    with database().begin() as connection:
+        assert claim(connection) is None
+    assert employee.get(queued_path).json()["deliveries"][0]["reason"] == "contact_stopped"
+    excluded = employee.post("/api/v1/mail/previews", headers=employee_csrf, json=payload).json()
+    assert excluded["deliveries"][0]["status"] == "cancelled"
+    assert employee.post(f"/api/v1/mail/previews/{excluded['id']}/confirm", headers=employee_csrf).status_code == 409
+    assert admin.put(preference_path, headers=admin_csrf, json=stop | {"stopped": False}).status_code == 200
+
+    assert employee.put(limits_path, headers=employee_csrf, json={"send_interval_seconds": 3600}).status_code == 200
+    next_mail = employee.post("/api/v1/mail/previews", headers=employee_csrf, json=payload).json()
+    assert employee.post(f"/api/v1/mail/previews/{next_mail['id']}/confirm", headers=employee_csrf).status_code == 200
+    assert employee.get(f"/api/v1/mail/batches/{next_mail['id']}").json()["deliveries"][0]["reason"] == "send_interval"
+    with database().begin() as connection:
+        assert claim(connection) is None
+
+    own_mail = employee.get(f"{customer_path}/mail").json()
+    assert {item["direction"] for item in own_mail} == {"sent", "received"}
+    assert colleague.get(f"{customer_path}/mail").status_code == 404
+    before = employee.get(customer_path).json()
+    reminder = employee.put(f"{customer_path}/reminder", headers=employee_csrf, json={
+        "version": before["version"], "next_follow_up": (now + timedelta(days=1)).isoformat(),
+    })
+    assert reminder.status_code == 200 and reminder.json()["next_follow_up"]
+    assert len(employee.get(f"{customer_path}/follow-ups").json()) == 2
+
+    assert employee.post(f"/api/v1/mail/batches/{next_mail['id']}/cancel", headers=employee_csrf).status_code == 200
+    assert employee.put(limits_path, headers=employee_csrf, json={}).status_code == 200
+    other = employee.post(customers_url, headers=employee_csrf, json={
+        "company": "Still Interested", "market": "US",
+        "contacts": [{"name": "Buyer", "email": "other@example.com"}],
+    }).json()
+    mixed = employee.post("/api/v1/mail/previews", headers=employee_csrf, json=payload | {
+        "recipients": payload["recipients"] + [{"customer_id": other["id"], "email": "other@example.com"}],
+        "scheduled_at": (now + timedelta(days=1)).isoformat(),
+    }).json()
+    assert employee.post(f"/api/v1/mail/previews/{mixed['id']}/confirm", headers=employee_csrf).status_code == 200
+    assert employee.put(preference_path, headers=employee_csrf, json=stop).status_code == 200
+    with database().begin() as connection:
+        connection.execute(text("UPDATE mail_batches SET scheduled_at=now() WHERE id=:id"), {"id": mixed["id"]})
+        deliveries = [job for job in (claim(connection), claim(connection)) if job is not None]
+        assert [job.recipient for job in deliveries] == ["other@example.com"]
+        finish_delivery(connection, deliveries[0].id, Result("sent"))
+    checked = employee.get(f"/api/v1/mail/batches/{mixed['id']}").json()["deliveries"]
+    assert [(item["status"],item["reason"]) for item in checked] == [
+        ("cancelled","contact_stopped"), ("sent",None),
+    ]
 
 
 def verify_legacy_import(tmp_path: Path) -> None:

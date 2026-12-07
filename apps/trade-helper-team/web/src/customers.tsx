@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { Alert, Button, Form, Input, Modal, Select, Space, Table, Tag } from 'antd';
+import { Alert, Button, Form, Input, Modal, Select, Space, Table, Tabs, Tag, Popconfirm } from 'antd';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link, useSearchParams } from 'react-router-dom';
 import { z } from 'zod';
-import { accountSchema, api, errorText } from './api';
+import { accountSchema, api, errorText, status as httpStatus } from './api';
 import { CustomerImport } from './customer-import';
 
 const stages = { new: '新客户', contacted: '已联系', negotiating: '洽谈中', won: '已成交', closed: '已关闭' } as const;
@@ -32,7 +33,7 @@ type Customer = z.infer<typeof schema>;
 type Fields = Pick<Customer, 'company' | 'market' | 'stage' | 'notes' | 'contacts' | 'tags'> & { readonly reminder?: string };
 type Editor = { readonly customer: Customer | null };
 type OwnershipChange = { readonly ids: readonly string[]; readonly firstAssignment: boolean };
-type FollowUpFields = { readonly event_type: z.infer<typeof manualEventType>; readonly body: string; readonly reminder?: string };
+type FollowUpFields = { readonly event_type: z.infer<typeof manualEventType>; readonly body: string };
 
 function localDate(value: string | null) {
   if (!value) return '';
@@ -41,16 +42,28 @@ function localDate(value: string | null) {
 }
 
 export function Customers({ admin, due = false }: { readonly admin: boolean; readonly due?: boolean }) {
-  const [search, setSearch] = useState('');
-  const [stage, setStage] = useState('');
-  const [market, setMarket] = useState('');
-  const [tag, setTag] = useState<string>();
+  const [params, setParams] = useSearchParams();
+  const search = (params.get('search') ?? '').slice(0,200);
+  const stage = stageOptions.find(option => option.value === params.get('stage'))?.value ?? '';
+  const market = (params.get('market') ?? '').slice(0,80);
+  const tag = params.get('tag')?.slice(0,40) || undefined;
+  const group = params.get('due') ?? 'all';
+  const parsedPage = Number(params.get('page'));
+  const page = Number.isSafeInteger(parsedPage) && parsedPage >= 0 && parsedPage < 100000 ? parsedPage : 0;
   const [tagSearch, setTagSearch] = useState('');
-  const [group, setGroup] = useState('all');
-  const [page, setPage] = useState(0);
+  function updateFilter(name: string, value: string) {
+    const next = new URLSearchParams(params);
+    if (value) next.set(name,value); else next.delete(name);
+    if (name !== 'page') next.delete('page');
+    setParams(next);
+  }
+  function setPage(index: number) { updateFilter('page', index ? String(index) : ''); }
   const [activityPage, setActivityPage] = useState(0);
   const [editor, setEditor] = useState<Editor | null>(null);
   const [active, setActive] = useState<Customer | null>(null);
+  const [detailTab, setDetailTab] = useState('profile');
+  const [mailPage, setMailPage] = useState(0);
+  const [reminder, setReminder] = useState('');
   const [historyPage, setHistoryPage] = useState(0);
   const [selection, setSelection] = useState<readonly string[]>([]);
   const [recipient, setRecipient] = useState<string>();
@@ -138,11 +151,34 @@ export function Customers({ admin, due = false }: { readonly admin: boolean; rea
       if (!active) return;
       await api.post(`/api/v1/customers/${active.id}/follow-ups`, { json: {
         body: input.body, event_type: input.event_type,
-        ...(input.reminder ? { next_follow_up: new Date(input.reminder).toISOString() } : {}),
+        ...(reminder && reminder !== localDate(active.next_follow_up)
+          ? { next_follow_up: new Date(reminder).toISOString() } : {}),
       } });
       return schema.parse(await api.get(`/api/v1/customers/${active.id}`).json());
     },
-    onSuccess: async (customer) => { if (customer) setActive(customer); followForm.resetFields(); setHistoryPage(0); await refresh(); },
+    onSuccess: async (customer) => {
+      if (customer) { setActive(customer); setReminder(localDate(customer.next_follow_up)); }
+      followForm.resetFields(); setHistoryPage(0); await refresh();
+    },
+  });
+  const preferences = useQuery({
+    queryKey:['customers','preferences',active?.id],enabled:!!active,
+    queryFn: async () => z.record(z.string(),z.boolean()).parse(await api.get(`/api/v1/customers/${active?.id}/contact-preferences`).json()),
+  });
+  const stopContact = useMutation({
+    mutationFn: (fields: {email:string; stopped:boolean}) => api.put(`/api/v1/customers/${active?.id}/contact-preferences`,{json:fields}),
+    onSuccess: () => cache.invalidateQueries({queryKey:['customers','preferences']}),
+  });
+  const updateReminder = useMutation({
+    mutationFn: async (next: string) => schema.parse(await api.put(`/api/v1/customers/${active?.id}/reminder`,{
+      json:{version:active?.version,next_follow_up:next ? new Date(next).toISOString() : null},
+    }).json()),
+    onSuccess: async customer => {setActive(customer); setReminder(localDate(customer.next_follow_up)); await refresh();},
+  });
+  const mailHistory = useQuery({
+    queryKey:['customers','mail',active?.id,mailPage],enabled:!admin && !!active && detailTab==='mail',
+    queryFn: async () => z.array(z.object({id:z.uuid(),direction:z.enum(['sent','received']),subject:z.string(),address:z.string(),at:z.string()}))
+      .parse(await api.get(`/api/v1/customers/${active?.id}/mail`,{searchParams:{offset:mailPage*25}}).json()),
   });
   const handoff = useMutation({
     mutationFn: ({ ids, owner }: { readonly ids: readonly string[]; readonly owner: string }) =>
@@ -155,6 +191,11 @@ export function Customers({ admin, due = false }: { readonly admin: boolean; rea
   });
   function inspect(customer: Customer) {
     setActive(customer);
+    setDetailTab('profile');
+    setMailPage(0);
+    setReminder(localDate(customer.next_follow_up));
+    updateReminder.reset();
+    stopContact.reset();
     setHistoryPage(0);
     follow.reset();
     followForm.resetFields();
@@ -180,7 +221,7 @@ export function Customers({ admin, due = false }: { readonly admin: boolean; rea
     onChange: (ids: readonly React.Key[]) => setSelection(ids.map(String)) } } : {};
   const tagOptions = (labels.data ?? []).map((label) => ({ value: label, label }));
   function filterByTag(value: string | undefined) {
-    setTag(value); setTagSearch(''); setPage(0); setActivityPage(0);
+    updateFilter('tag', value ?? ''); setTagSearch(''); setActivityPage(0);
     setSelection([]);
   }
   const tagFilter = <Select<string> className="customer-tag-filter" aria-label="按标签筛选"
@@ -218,15 +259,15 @@ export function Customers({ admin, due = false }: { readonly admin: boolean; rea
     </>}
     <div className="resource-toolbar">
       <Input.Search className="filters" aria-label="搜索公司、联系人或标签" placeholder="搜客户或标签" maxLength={200}
-        onSearch={(value) => { setSearch(value.trim()); setPage(0); }} allowClear />
+        key={search} defaultValue={search} onSearch={value => updateFilter('search',value.trim())} allowClear />
       <Input.Search className="customer-market" aria-label="市场" placeholder="按市场筛选" maxLength={80}
-        onSearch={(value) => { setMarket(value.trim()); setPage(0); }} allowClear />
-      <Select aria-label="阶段筛选" placeholder="全部阶段" allowClear options={stageOptions} onChange={(value) => { setStage(value ?? ''); setPage(0); }} />
+        key={market} defaultValue={market} onSearch={value => updateFilter('market',value.trim())} allowClear />
+      <Select aria-label="阶段筛选" placeholder="全部阶段" allowClear options={stageOptions} value={stage || null} onChange={value => updateFilter('stage',value ?? '')} />
       {!due && tagFilter}
       {due && <Select aria-label="到期筛选" value={group} options={[
         { value: 'all', label: '全部待跟进' }, { value: 'overdue', label: '逾期' },
         { value: 'today', label: '今天' }, { value: 'upcoming', label: '未来七天' },
-      ]} onChange={(value) => { setGroup(value); setPage(0); }} />}
+      ]} onChange={value => updateFilter('due',value === 'all' ? '' : value)} />}
       {!admin && !due && <><Button onClick={() => setImporting(true)}>导入</Button>
         <Button href={`/api/v1/customer-files/export?file_format=xlsx&tag=${encodeURIComponent(tag ?? '')}`} download>导出 XLSX</Button>
         <Button href={`/api/v1/customer-files/export?file_format=csv&tag=${encodeURIComponent(tag ?? '')}`} download>导出 CSV</Button></>}
@@ -257,22 +298,43 @@ export function Customers({ admin, due = false }: { readonly admin: boolean; rea
     <div className="pager"><Button disabled={!page} onClick={() => setPage(page - 1)}>上一页</Button>
       <Button disabled={(customers.data?.length ?? 0) < 25} onClick={() => setPage(page + 1)}>下一页</Button></div>
     <Modal title={active?.company} open={active !== null && !editor} footer={null} onCancel={() => setActive(null)} width={680}>
-      {active && <><Space wrap><span>{active.market}</span><Tag>{stages[active.stage]}</Tag>
+      {active && <Tabs activeKey={detailTab} onChange={setDetailTab} items={[
+        {key:'profile',label:'资料',children:<><Space wrap><span>{active.market}</span><Tag>{stages[active.stage]}</Tag>
         {!admin && <Button onClick={() => open(active)}>编辑客户</Button>}</Space>
         {active.tags.length > 0 && <div className="customer-detail-tags" aria-label="客户标签">
           <Space size={[4, 4]} wrap>{active.tags.map((label) => <Tag key={label}>{label}</Tag>)}</Space>
         </div>}
         {active.notes && <p className="customer-notes">{active.notes}</p>}
         <h2>联系人</h2>
-        {active.contacts.length ? <ul>{active.contacts.map((contact, index) =>
-          <li key={index}>{[contact.name, contact.email, contact.phone].filter(Boolean).join(' · ')}</li>
-        )}</ul> : <p>暂无联系人</p>}
+        {(stopContact.isError || preferences.isError) && <Alert type="error" message={errorText(stopContact.error ?? preferences.error)} />}
+        {active.contacts.length ? <ul>{active.contacts.map((contact, index) => {
+          const stopped = preferences.data?.[contact.email.toLowerCase()];
+          return <li key={index}><Space wrap>{[contact.name, contact.email, contact.phone].filter(Boolean).join(' · ')}
+            {stopped && <Tag color="orange">已停发</Tag>}
+            {contact.email && stopped === false && !admin &&
+              <Link to="/mail" state={{customer_id:active.id,email:contact.email}}>写邮件</Link>}
+            {contact.email && stopped !== undefined && (!stopped || admin) &&
+              <Popconfirm title={stopped ? '恢复团队向该邮箱发信？' : '将该邮箱标记为全团队停发？'}
+                onConfirm={() => stopContact.mutate({email:contact.email,stopped:!stopped})}>
+                <Button type="link" loading={stopContact.isPending}>{stopped ? '恢复发信' : '标记停发'}</Button>
+              </Popconfirm>}
+          </Space></li>;
+        })}</ul> : <p>暂无联系人</p>}
         {admin && <>
           <h2>交接历史</h2>
           {ownership.isError && <Alert type="error" message={errorText(ownership.error)} />}
           {ownership.data?.length === 0 && <p>暂无交接记录</p>}
           {ownership.data?.map((item) => <p key={item.id}>{item.previous_owner ?? '无'} → {item.owner} · {item.actor} · {new Date(item.created_at).toLocaleString('zh-CN')}</p>)}
         </>}
+        </>},
+        {key:'follow',label:'跟进',children:<>
+        {!admin && <div className="resource-toolbar"><label>下次跟进 <Input aria-label="下次跟进" type="datetime-local"
+          value={reminder} onChange={event => {updateReminder.reset(); setReminder(event.target.value);}} /></label>
+          <Button loading={updateReminder.isPending} disabled={follow.isPending} onClick={() => updateReminder.mutate(reminder)}>保存提醒</Button>
+          <Button disabled={!active.next_follow_up || updateReminder.isPending || follow.isPending} onClick={() => updateReminder.mutate('')}>清除提醒</Button>
+        </div>}
+        {updateReminder.isError && <Alert type="error" message={httpStatus(updateReminder.error,409) ? '客户信息已更新，请重新打开详情后保存提醒。' : errorText(updateReminder.error)} />}
+        {updateReminder.isSuccess && <p role="status">提醒已保存</p>}
         <h2>跟进记录</h2>
         {history.isError && <Alert type="error" message={errorText(history.error)} />}
         {history.isPending && <p>正在读取跟进记录…</p>}
@@ -290,9 +352,24 @@ export function Customers({ admin, due = false }: { readonly admin: boolean; rea
             <Select placeholder="选择已发生的沟通类型" options={manualEventOptions} virtual={false} />
           </Form.Item>
           <Form.Item label="跟进内容" name="body" rules={[{ required: true, whitespace: true, max: 8000 }]}><Input.TextArea rows={3} /></Form.Item>
-          <Form.Item label="新的下次跟进时间" name="reminder"><Input type="datetime-local" /></Form.Item>
-          <Button htmlType="submit" type="primary" loading={follow.isPending}>记录跟进</Button>
-        </Form>}</>}
+          <Button htmlType="submit" type="primary" loading={follow.isPending} disabled={updateReminder.isPending}>记录跟进</Button>
+        </Form>}</>},
+        ...(!admin ? [{key:'mail',label:'邮件',children:<>
+          {mailHistory.isPending && <p>正在读取邮件…</p>}
+          {mailHistory.isError && <Alert type="error" message={errorText(mailHistory.error)} />}
+          {mailHistory.data?.length === 0 && <p>暂无相关邮件</p>}
+          <ul>{mailHistory.data?.slice(0,25).map((item,index) =>
+            <li key={item.id+item.address+index}><Space wrap>
+              <Tag>{item.direction === 'sent' ? '发件' : '收件'}</Tag>
+              <Link to={`/mail?${item.direction === 'sent' ? 'batch' : 'inbox'}=${item.id}`}>{item.subject || '无主题'}</Link>
+              <span>{item.address}</span><time dateTime={item.at}>{new Date(item.at).toLocaleString('zh-CN')}</time>
+            </Space></li>)}</ul>
+          {(mailPage > 0 || (mailHistory.data?.length ?? 0) > 25) && <div className="pager">
+            <Button disabled={!mailPage} onClick={() => setMailPage(mailPage-1)}>上一页邮件</Button>
+            <Button disabled={(mailHistory.data?.length ?? 0) <= 25} onClick={() => setMailPage(mailPage+1)}>下一页邮件</Button>
+          </div>}
+        </>}] : []),
+      ]} />}
     </Modal>
     <Modal title={editor?.customer ? '编辑客户' : '新增客户'} open={!!editor} forceRender width={680}
       onCancel={() => setEditor(null)} onOk={() => form.submit()} okText="保存" confirmLoading={save.isPending}>

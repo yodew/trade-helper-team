@@ -16,10 +16,10 @@ const receivedTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', time
 type MessageRow = z.infer<typeof summary>;
 export type Reply = { readonly id: string; readonly subject: string; readonly sender: string; readonly customerId: string };
 
-export function Inbox({ reply }: { readonly reply: (reply: Reply) => void }) {
+export function Inbox({ reply, initialMessage }: { readonly reply: (reply: Reply) => void; readonly initialMessage: string | null }) {
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(0);
-  const [opened, setOpened] = useState<string | null>(null);
+  const [opened, setOpened] = useState<string | null>(initialMessage);
   const [adding, setAdding] = useState(false);
   const cache = useQueryClient();
   const latest = useQuery({ queryKey: ['inbox', 'status'], refetchInterval: 30_000, queryFn: async () =>

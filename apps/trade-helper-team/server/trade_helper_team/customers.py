@@ -2,11 +2,11 @@
 
 import unicodedata
 from datetime import datetime
-from typing import Annotated, Final
+from typing import Annotated, Final, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import AwareDatetime
+from pydantic import AwareDatetime, BaseModel, EmailStr, Field
 from sqlalchemy import bindparam, text
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import IntegrityError
@@ -25,6 +25,7 @@ from .customer_models import (
     normalize_tag,
 )
 from .database import database
+from .delivery_rules import lock_contact_address
 
 router = APIRouter(prefix="/api/v1/customers")
 CUSTOMER_FIELDS: Final = (
@@ -458,3 +459,94 @@ def handoff_history(
             {"id": customer_id, "offset": offset},
         ).mappings()
         return [HandoffRecord.model_validate(row) for row in rows]
+
+class ContactPreference(BaseModel):
+    email: EmailStr
+    stopped: bool
+
+
+@router.get("/{customer_id}/contact-preferences")
+def contact_preferences(customer_id: UUID, session: SessionCookie = None) -> dict[str, bool]:
+    with database().connect() as connection:
+        actor = current_account(connection, session)
+        owned_customer(connection, customer_id, actor)
+        rows = connection.execute(text("""
+            SELECT lower(c.email),COALESCE(p.stopped,false)
+            FROM customer_contacts c LEFT JOIN mail_contact_preferences p ON p.address_key=lower(c.email)
+            WHERE c.customer_id=:id AND c.email <> ''
+        """), {"id": customer_id})
+        return {email: stopped for email, stopped in rows}
+
+
+@router.put("/{customer_id}/contact-preferences")
+def update_contact_preference(customer_id: UUID, fields: ContactPreference,
+                              session: SessionCookie = None, csrf: CsrfHeader = None) -> ContactPreference:
+    with database().begin() as connection:
+        actor = current_account(connection, session, csrf, write=True)
+        customer = owned_customer(connection, customer_id, actor, lock=True)
+        if not any(c.email.lower() == fields.email.lower() for c in customer.contacts):
+            raise HTTPException(404, "Customer contact not found")
+        lock_contact_address(connection, fields.email)
+        if not fields.stopped and actor.role != "admin":
+            raise HTTPException(403, "Ask an administrator to resume contact")
+        connection.execute(text("""
+            INSERT INTO mail_contact_preferences(address_key,stopped,actor_id)
+            VALUES(lower(:email),:stopped,:actor)
+            ON CONFLICT(address_key) DO UPDATE SET stopped=EXCLUDED.stopped,actor_id=EXCLUDED.actor_id,updated_at=now()
+        """), fields.model_dump() | {"actor": actor.id})
+    return fields
+
+
+class CustomerReminder(BaseModel):
+    version: Annotated[int, Field(ge=1)]
+    next_follow_up: AwareDatetime | None
+
+
+@router.put("/{customer_id}/reminder")
+def set_customer_reminder(customer_id: UUID, fields: CustomerReminder,
+                          session: SessionCookie = None, csrf: CsrfHeader = None) -> Customer:
+    with database().begin() as connection:
+        actor = current_account(connection, session, csrf, write=True)
+        if actor.role != "employee":
+            raise HTTPException(403, "Employee required")
+        current = owned_customer(connection, customer_id, actor, lock=True)
+        if current.version != fields.version:
+            raise HTTPException(409, "Customer has changed")
+        connection.execute(text("""
+            UPDATE customers SET next_follow_up=:next_follow_up,version=version+1 WHERE id=:id
+        """), {"id": customer_id, "next_follow_up": fields.next_follow_up})
+        return owned_customer(connection, customer_id, actor)
+
+
+class CustomerMail(BaseModel):
+    id: UUID
+    direction: Literal["received", "sent"]
+    subject: str
+    address: str
+    at: datetime
+
+
+@router.get("/{customer_id}/mail")
+def customer_mail(customer_id: UUID, offset: Annotated[int, Query(ge=0)] = 0,
+                  session: SessionCookie = None) -> list[CustomerMail]:
+    with database().connect() as connection:
+        actor = current_account(connection, session)
+        if actor.role != "employee":
+            raise HTTPException(403, "Employee required")
+        owned_customer(connection, customer_id, actor)
+        rows = connection.execute(text("""
+            SELECT id,direction,subject,address,at FROM (
+                SELECT i.id,'received' AS direction,i.subject,i.sender AS address,i.received_at AS at
+                FROM inbox_messages i
+                WHERE i.account_id=:actor AND EXISTS (
+                    SELECT 1 FROM customers c JOIN customer_contacts p ON p.customer_id=c.id
+                    WHERE c.id=:id AND c.owner_id=:actor AND lower(p.email)=lower(i.sender)
+                )
+                UNION ALL
+                SELECT b.id,'sent' AS direction,d.subject,d.recipient AS address,d.finished_at AS at
+                FROM mail_batches b JOIN mail_deliveries d ON d.batch_id=b.id
+                JOIN customers c ON c.id=d.customer_id
+                WHERE b.account_id=:actor AND c.id=:id AND c.owner_id=:actor AND d.status='sent'
+            ) threads ORDER BY at DESC,id,address LIMIT 26 OFFSET :offset
+        """), {"actor": actor.id, "id": customer_id, "offset": offset}).mappings()
+        return [CustomerMail.model_validate(row) for row in rows]

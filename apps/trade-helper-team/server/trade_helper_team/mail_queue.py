@@ -7,14 +7,17 @@ from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import AwareDatetime, BaseModel, ConfigDict
+from pydantic import AwareDatetime, BaseModel, ConfigDict, StringConstraints
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from .accounts import CsrfHeader, SessionCookie
+from .customer_models import normalize_tag
 from .database import database
-from .mail_models import AttachmentSnapshot, Batch, BatchSummary, MailPreviewInput
+from .delivery_rules import ATTEMPTS, WAIT_REASON, contact_is_stopped
+from .mail_models import AttachmentSnapshot, Batch, BatchSummary, DeliveryStatus, MailPreviewInput
 from .mailboxes import mail_employee
+from .mail_worker import Result, finish_delivery
 
 router = APIRouter(prefix="/api/v1/mail")
 
@@ -47,9 +50,18 @@ def get_batch(
         raise HTTPException(404, "Mail batch not found")
     deliveries = (
         connection.execute(
-            text("""
-            SELECT id,recipient,subject,body,attachments,status,reason FROM mail_deliveries
-            WHERE batch_id=:id ORDER BY recipient
+            text(f"""
+            SELECT d.id,recipient,subject,body,attachments,d.status,
+                CASE WHEN d.status='queued' AND b.scheduled_at<=now()
+                    THEN COALESCE(d.reason,({WAIT_REASON})) ELSE d.reason END AS reason,
+                CASE WHEN r.delivery_id IS NOT NULL THEN jsonb_build_object(
+                    'actor',a.display_name,'accepted',r.accepted,'evidence',r.evidence,'created_at',r.created_at
+                ) END AS reconciliation FROM mail_deliveries d
+                LEFT JOIN mail_reconciliations r ON r.delivery_id=d.id
+                LEFT JOIN accounts a ON a.id=r.actor_id
+                JOIN mail_batches b ON b.id=d.batch_id LEFT JOIN mailboxes m ON m.account_id=b.account_id
+                {ATTEMPTS}
+            WHERE d.batch_id=:id ORDER BY recipient
         """),
             {"id": batch_id},
         )
@@ -222,16 +234,19 @@ def create_preview(
                 or len(body) > 50000
             ):
                 raise HTTPException(422, "Personalized message is invalid")
+            stopped = contact_is_stopped(connection, email)
             connection.execute(
                 text("""
-                    INSERT INTO mail_deliveries(id,batch_id,customer_id,recipient,subject,body,attachments,status,in_reply_to,is_reply)
-                    VALUES(:id,:batch,:customer,:recipient,:subject,:body,CAST(:attachments AS jsonb),'preview',:reply,:is_reply)
+                    INSERT INTO mail_deliveries(id,batch_id,customer_id,recipient,subject,body,attachments,status,in_reply_to,is_reply,reason)
+                    VALUES(:id,:batch,:customer,:recipient,:subject,:body,CAST(:attachments AS jsonb),:status,:reply,:is_reply,:reason)
                 """),
                 {
                     "id": uuid4(),
                     "batch": batch_id,
                     "customer": recipient.customer_id,
                     "recipient": email,
+                    "status": "cancelled" if stopped else "preview",
+                    "reason": "contact_stopped" if stopped else None,
                     "subject": subject,
                     "body": body,
                     "attachments": packed,
@@ -254,6 +269,16 @@ def confirm(
         batch = get_batch(connection, actor.id, batch_id, lock=True)
         if batch.confirmed_at is not None:
             return batch
+        connection.execute(text("""
+            UPDATE mail_deliveries d SET status='cancelled',reason='contact_stopped',finished_at=now()
+            FROM mail_contact_preferences p WHERE d.batch_id=:id AND d.status='preview'
+               AND p.address_key=lower(d.recipient) AND p.stopped
+        """), {"id": batch_id})
+        remaining = connection.execute(text("""
+            SELECT 1 FROM mail_deliveries WHERE batch_id=:id AND status='preview' LIMIT 1
+        """), {"id": batch_id}).scalar_one_or_none()
+        if remaining is None:
+            raise HTTPException(409, "No recipients available for delivery")
         connection.execute(
             text("""
                 SELECT id FROM mail_drafts WHERE id=(SELECT draft_id FROM mail_batches WHERE id=:id) FOR UPDATE
@@ -313,9 +338,91 @@ def confirm(
         return get_batch(connection, actor.id, batch_id)
 
 
+class TaggedRecipient(BaseModel):
+    customer_id: UUID
+    company: str
+    name: str
+    email: str
+
+
+class TaggedRecipients(BaseModel):
+    customers: int
+    missing: int
+    available: int
+    duplicates: int
+    items: list[TaggedRecipient]
+
+
+@router.get("/tagged-recipients")
+def tagged_recipients(tag: Annotated[str, Query(min_length=1, max_length=40)],
+                      offset: Annotated[int, Query(ge=0)] = 0,
+                      session: SessionCookie = None) -> TaggedRecipients:
+    with database().connect() as connection:
+        actor = mail_employee(connection, session)
+        row = connection.execute(text("""
+            WITH matched AS (
+                SELECT c.id,c.company FROM customers c JOIN customer_tags t ON t.customer_id=c.id
+                WHERE c.owner_id=:actor AND t.tag_key=:tag
+            ), contacts AS (
+                SELECT m.id AS customer_id,m.company,p.name,p.email,p.ordinal,lower(p.email) AS address
+                FROM matched m JOIN customer_contacts p ON p.customer_id=m.id WHERE p.email<>''
+            ), unique_contacts AS (
+                SELECT DISTINCT ON (address) customer_id,company,name,email,address
+                FROM contacts ORDER BY address,company,customer_id,ordinal
+            ), page AS (
+                SELECT customer_id,company,name,email FROM unique_contacts
+                ORDER BY address LIMIT 25 OFFSET :offset
+            )
+            SELECT (SELECT count(*) FROM matched) AS customers,
+                (SELECT count(*) FROM matched m WHERE NOT EXISTS
+                    (SELECT 1 FROM contacts p WHERE p.customer_id=m.id)) AS missing,
+                (SELECT count(*) FROM unique_contacts) AS available,
+                (SELECT count(*) FROM contacts)-(SELECT count(*) FROM unique_contacts) AS duplicates,
+                COALESCE((SELECT jsonb_agg(to_jsonb(page) ORDER BY lower(email)) FROM page),'[]') AS items
+        """), {"actor": actor.id, "tag": normalize_tag(tag).casefold(), "offset": offset}).mappings().one()
+        return TaggedRecipients.model_validate(row)
+
+
+class ReconcileInput(BaseModel):
+    accepted: bool
+    evidence: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+
+
+@router.post("/deliveries/{delivery_id}/reconcile", status_code=204)
+def reconcile(delivery_id: UUID, fields: ReconcileInput, session: SessionCookie = None,
+              csrf: CsrfHeader = None) -> None:
+    with database().begin() as connection:
+        actor = mail_employee(connection, session, csrf, write=True)
+        params = {"id": delivery_id, "actor": actor.id, **fields.model_dump()}
+        state = connection.execute(text("""
+            SELECT d.status FROM mail_deliveries d JOIN mail_batches b ON b.id=d.batch_id
+            WHERE d.id=:id AND b.account_id=:actor FOR UPDATE OF d
+        """), params).scalar_one_or_none()
+        if state is None:
+            raise HTTPException(404, "Delivery not found")
+        if state != "uncertain":
+            if connection.execute(text("""
+                SELECT 1 FROM mail_reconciliations WHERE delivery_id=:id AND actor_id=:actor
+                    AND accepted=:accepted AND evidence=:evidence
+            """), params).scalar_one_or_none():
+                return
+            raise HTTPException(409, "Delivery is no longer uncertain")
+        connection.execute(text("""
+            INSERT INTO mail_reconciliations(delivery_id,actor_id,accepted,evidence)
+            VALUES (:id,:actor,:accepted,:evidence)
+        """), params)
+        finish_delivery(connection, delivery_id, Result("sent" if fields.accepted else "failed", "provider_verified"),
+                        previous="uncertain")
+
+
 @router.get("/batches")
 def list_batches(
+    limit: Annotated[int, Query(ge=1, le=100)] = 25,
     session: SessionCookie = None,
+    recipient: Annotated[str, Query(max_length=254)] = "",
+    status: DeliveryStatus | None = None,
+    start: AwareDatetime | None = None,
+    end: AwareDatetime | None = None,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[BatchSummary]:
     """Summarize confirmed outgoing batches."""
@@ -326,10 +433,15 @@ def list_batches(
                 SELECT b.id,b.sender,b.scheduled_at,b.time_zone,b.confirmed_at,count(d.id) AS count,
                     array_agg(d.recipient ORDER BY d.recipient,d.id) AS recipients
                 FROM mail_batches AS b JOIN mail_deliveries AS d ON d.batch_id=b.id
-                WHERE b.account_id=:actor AND b.confirmed_at IS NOT NULL GROUP BY b.id
-                ORDER BY b.confirmed_at DESC,b.id LIMIT 25 OFFSET :offset
+                WHERE b.account_id=:actor AND b.confirmed_at IS NOT NULL
+                    AND (CAST(:start AS timestamptz) IS NULL OR b.scheduled_at>=:start)
+                    AND (CAST(:end AS timestamptz) IS NULL OR b.scheduled_at<:end)
+                    AND EXISTS (SELECT 1 FROM mail_deliveries x WHERE x.batch_id=b.id
+                        AND strpos(lower(x.recipient),lower(:recipient))>0 AND (:status='' OR x.status=:status))
+                GROUP BY b.id
+                ORDER BY b.confirmed_at DESC,b.id LIMIT :limit OFFSET :offset
             """),
-            {"actor": actor.id, "offset": offset},
+            {"actor": actor.id, "limit": limit, "offset": offset, "start": start, "end": end, "recipient": recipient, "status": status or ""},
         ).mappings()
         return [BatchSummary.model_validate(row) for row in rows]
 
@@ -389,7 +501,7 @@ def reschedule(
         row = (
             connection.execute(
                 text("""
-                SELECT d.id,d.status FROM mail_deliveries AS d JOIN mail_batches AS b ON b.id=d.batch_id
+                SELECT d.id,d.status,d.recipient FROM mail_deliveries AS d JOIN mail_batches AS b ON b.id=d.batch_id
                 WHERE d.id=:id AND b.account_id=:actor
                     AND d.status IN ('queued','failed','frozen') FOR UPDATE OF d
             """),
@@ -400,6 +512,8 @@ def reschedule(
         )
         if row is None:
             raise HTTPException(404, "Delivery unavailable for rescheduling")
+        if contact_is_stopped(connection, row["recipient"]):
+            raise HTTPException(409, "Contact has opted out")
         batch_id = uuid4()
         inserted = connection.execute(
             text("""

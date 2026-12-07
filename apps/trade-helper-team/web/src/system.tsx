@@ -20,7 +20,8 @@ const schema = z.object({
   history: z.array(history), employee_usage: z.array(employee),
   storage: z.object({ database_bytes: z.number(), public_bytes: z.number(), private_bytes: z.number(), incoming_attachment_bytes: z.number() }),
   latest_backup: z.object({ snapshot: z.string(), action: z.string(), completed_at: z.string() }).nullable(),
-  mailbox_failures: z.number(), oldest_queued_at: z.string().nullable(),
+  latest_verified_backup_at: z.string().nullable(),
+  mailbox_failures: z.number(), repeated_mailbox_failures: z.number(), oldest_queued_at: z.string().nullable(),
 });
 const gib = (bytes: number) => `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
 
@@ -37,6 +38,12 @@ export function SystemStatus() {
     {data && <>
       {free < 20 && <Alert type={free < 10 ? 'error' : 'warning'} message="数据卷可用空间不足" />}
       {data.delivery_paused && <Alert type="warning" message="投递已暂停，核实恢复前的作业后在部署主机恢复队列。" />}
+      {data.repeated_mailbox_failures > 0 &&
+        <Alert type="warning" message={`${data.repeated_mailbox_failures} 个邮箱连续 3 次或以上同步失败`} />}
+      {data.oldest_queued_at && Date.now()-Date.parse(data.oldest_queued_at)>30*60_000 &&
+        <Alert type="warning" message="存在到期超过 30 分钟的邮件，请检查发件箱、邮箱限额和后台进程。" />}
+      {(!data.latest_verified_backup_at || Date.now()-Date.parse(data.latest_verified_backup_at)>7*86_400_000) &&
+        <Alert type="warning" message="过去 7 天没有已验证的备份。" />}
       <section className="mail-panel">
         <Descriptions column={{ xs: 1, sm: 2 }} items={[
           { key: 'disk', label: '数据卷', children: <div><div>可用 {gib(data.volume_free)} / 总共 {gib(data.volume_total)}</div>

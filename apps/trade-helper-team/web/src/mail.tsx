@@ -3,6 +3,9 @@ import { Alert, Button, Form, Input, Modal, Select, Space, Table, Tabs, Tag } fr
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { z } from 'zod';
 import { api, errorText, resourceSchema, status as httpStatus } from './api';
+import { useLocation, useSearchParams } from 'react-router-dom';
+import { MailboxControls } from './mailbox-controls';
+import { TaggedRecipients } from './tagged-recipients';
 import { Inbox } from './inbox';
 import type { Reply } from './inbox';
 import { jobSchema, jobStatus } from './leads';
@@ -18,6 +21,9 @@ const compositionSchema = z.object({ recipients: z.array(recipientSchema), subje
 const draftSchema = z.object({ id: z.uuid(), version: z.number(), content: compositionSchema, updated_at: z.string() });
 const summarySchema = z.object({ id: z.uuid(), sender: z.string(), scheduled_at: z.string(), time_zone: z.string(),
   count: z.number(), recipients: z.array(z.string()) });
+const deliveryNotices: Record<string, string> = {
+  contact_stopped: '已按联系人停发设置跳过', send_interval: '等待邮箱发送间隔', daily_limit: '达到邮箱每日上限，次日继续',
+};
 const status = { preview: '待确认', queued: '已排队', sending: '发送中', sent: '已发送', failed: '失败',
   uncertain: '待核实', cancelled: '已取消', frozen: '已冻结' } as const;
 const batchSchema = summarySchema.omit({ count: true, recipients: true }).extend({
@@ -25,7 +31,7 @@ const batchSchema = summarySchema.omit({ count: true, recipients: true }).extend
   deliveries: z.array(z.object({ id: z.uuid(), recipient: z.string(), subject: z.string(), body: z.string(),
     attachments: z.array(z.object({ id: z.uuid(), name: z.string(), size_bytes: z.number() })),
     status: z.enum(['preview', 'queued', 'sending', 'sent', 'failed', 'uncertain', 'cancelled', 'frozen']),
-    reason: z.string().nullable(),
+    reason: z.string().nullable(), reconciliation: z.object({ actor: z.string(), accepted: z.boolean(), evidence: z.string(), created_at: z.string() }).nullable(),
   })),
 });
 const customerSchema = z.object({ id: z.uuid(), company: z.string(),
@@ -75,27 +81,35 @@ function MailboxSettings() {
       <Form.Item label="IMAP 主机" name="imap_host" rules={[{ required: true }]}><Input placeholder="imap.example.com" /></Form.Item>
       <Button htmlType="submit" type="primary" loading={save.isPending}>保存邮箱设置</Button>
     </Form>
+    {settings.data && <MailboxControls key={settings.dataUpdatedAt} />}
   </section>;
 }
 
 function BatchDetails({ batch, actions }: { readonly batch: Batch;
   readonly actions?: (mail: Batch['deliveries'][number]) => React.ReactNode }) {
   return <>
+    <p>{batch.confirmed_at ? `共 ${batch.deliveries.length} 封邮件` :
+      `可发送 ${batch.deliveries.filter(item => item.status === 'preview').length} 封 · 排除 ${batch.deliveries.filter(item => item.status === 'cancelled').length} 封`}</p>
     <p>发件人 {batch.sender_name} &lt;{batch.sender}&gt;</p>
     <p>发送时间 {dateTime(batch.scheduled_at, batch.time_zone)}（{batch.time_zone}）</p>
     {batch.deliveries.map((mail) => <details key={mail.id} className="mail-preview">
-      <summary><strong>{mail.recipient}</strong> <Tag>{status[mail.status]}</Tag></summary>
+      <summary><strong>{mail.recipient}</strong> <Tag>{mail.reason === 'contact_stopped' ? '停发跳过' : status[mail.status]}</Tag></summary>
       <p><strong>{mail.subject}</strong></p><p className="mail-body">{mail.body}</p>
       {mail.attachments.length > 0 && <ul>{mail.attachments.map((item) => <li key={item.id}>{item.name}</li>)}</ul>}
+      {mail.reason && deliveryNotices[mail.reason] && <p>{deliveryNotices[mail.reason]}</p>}
       {mail.status === 'uncertain' && <Alert type="warning" message="投递结果待核实，请先核对邮箱服务商记录。" />}
+      {mail.reconciliation && <p>{mail.reconciliation.actor} · {new Date(mail.reconciliation.created_at).toLocaleString('zh-CN')} ·
+        {mail.reconciliation.accepted ? ' 已确认发送' : ' 已确认未发送'} · {mail.reconciliation.evidence}</p>}
       {actions?.(mail)}
     </details>)}
   </>;
 }
 
-function Composer({ opened, reply }: { readonly opened: Draft | null; readonly reply: Reply | null }) {
+function Composer({ opened, reply, recipient }: { readonly opened: Draft | null; readonly reply: Reply | null; readonly recipient: z.infer<typeof recipientSchema> | null }) {
   const cache = useQueryClient();
   const [form] = Form.useForm<ComposeFields>();
+  const [tagPicker, setTagPicker] = useState(false);
+  const selected: string[] = Form.useWatch('selection', form) ?? [];
   const [draft, setDraft] = useState(opened);
   const [batch, setBatch] = useState<Batch | null>(null);
   const [search, setSearch] = useState('');
@@ -163,12 +177,10 @@ function Composer({ opened, reply }: { readonly opened: Draft | null; readonly r
   });
   const loadGenerated = useMutation({
     mutationFn: async () => {
-      const items = z.array(draftSchema).parse(await api.get('/api/v1/mail/drafts').json());
-      const generated = items.find((item) => item.id === draft?.id);
-      if (generated) {
-        form.setFieldsValue({ subject: generated.content.subject, body: generated.content.body });
-        setDraft(generated);
-      }
+      if (!draft) throw new Error('草稿不存在');
+      const generated = draftSchema.parse(await api.get(`/api/v1/mail/drafts/${draft.id}`).json());
+      form.setFieldsValue({ subject: generated.content.subject, body: generated.content.body });
+      setDraft(generated);
       setAssistantOpen(false);
       await cache.invalidateQueries({ queryKey: ['mail-drafts'] });
     },
@@ -186,8 +198,8 @@ function Composer({ opened, reply }: { readonly opened: Draft | null; readonly r
     value: JSON.stringify({ customer_id: customer.id, email: item.email }),
     label: `${customer.company} · ${item.name} <${item.email}>`,
   })));
-  const initialRecipients = initialContent?.recipients ?? (reply ? [{ customer_id: reply.customerId, email: reply.sender }] : []);
-  for (const recipient of initialRecipients) {
+  const initialRecipients = initialContent?.recipients ?? (reply ? [{ customer_id: reply.customerId, email: reply.sender }] : recipient ? [recipient] : []);
+  for (const recipient of [...initialRecipients, ...selected.map(entry => recipientSchema.parse(JSON.parse(entry)))]) {
     const value = JSON.stringify(recipient);
     if (!options.some((item) => item.value === value)) options.push({ value, label: recipient.email });
   }
@@ -205,6 +217,11 @@ function Composer({ opened, reply }: { readonly opened: Draft | null; readonly r
       <Form.Item label="客户联系人" name="selection"><Select mode="multiple" maxCount={100} showSearch
         filterOption={false} onSearch={setSearch} options={options} loading={customers.isFetching}
         placeholder="搜索公司、联系人或标签，选择收件人" /></Form.Item>
+      {!reply && <Button onClick={() => setTagPicker(true)}>按标签选择收件人</Button>}
+      {tagPicker && <TaggedRecipients existing={selected.map(entry => recipientSchema.parse(JSON.parse(entry)))}
+        close={() => setTagPicker(false)} apply={values => {
+          form.setFieldValue('selection', values.map(value => JSON.stringify(value))); setTagPicker(false);
+        }} />}
       <Form.Item label="主题" name="subject" rules={[{ max: 255 }]}><Input /></Form.Item>
       <Form.Item label="正文" name="body" rules={[{ max: 50000 }]}
         extra="可用 {{company}} 和 {{contact}} 在逐封预览时填入公司与联系人名称。">
@@ -251,34 +268,62 @@ function Composer({ opened, reply }: { readonly opened: Draft | null; readonly r
     <Modal title={batch?.confirmed_at ? '邮件已入队' : '确认投递'} open={batch !== null} width={700}
       onCancel={() => { confirm.reset(); setBatch(null); }} okText={batch?.confirmed_at ? '完成' : '确认发送'}
       onOk={() => { if (batch?.confirmed_at) setBatch(null); else if (batch) confirm.mutate(batch.id); }}
-      confirmLoading={confirm.isPending}>
-      {confirm.isError && <Alert type="error" message={errorText(confirm.error)} />}
+      confirmLoading={confirm.isPending} okButtonProps={{disabled: !!batch && !batch.confirmed_at && !batch.deliveries.some(item => item.status === 'preview')}}>
+      {confirm.isError && <Alert type="error" message={httpStatus(confirm.error,409) ? '预览或可发送地址已变化，请重新预览。' : errorText(confirm.error)} />}
       {batch && <BatchDetails batch={batch} />}
     </Modal>
   </section>;
 }
 
+function MailPages({page, count, change}: {page: number; count: number; change: (page: number) => void}) {
+  return <nav className="pager" aria-label="邮件分页"><Button disabled={!page} onClick={() => change(page - 1)}>上一页</Button>
+    <span>第 {page + 1} 页</span><Button disabled={count <= 25} onClick={() => change(page + 1)}>下一页</Button></nav>;
+}
+
 function Drafts({ open }: { readonly open: (draft: Draft) => void }) {
-  const drafts = useQuery({ queryKey: ['mail-drafts'], queryFn: async () =>
-    z.array(draftSchema).parse(await api.get('/api/v1/mail/drafts').json()) });
+  const [page, setPage] = useState(0);
+  const drafts = useQuery({ queryKey: ['mail-drafts', page], queryFn: async () =>
+    z.array(draftSchema).parse(await api.get('/api/v1/mail/drafts', { searchParams: {offset: page * 25, limit: 26} }).json()) });
   return <>
     {drafts.isError && <Alert type="error" message={errorText(drafts.error)} />}
-    <Table<Draft> rowKey="id" pagination={false} loading={drafts.isPending} dataSource={drafts.data ?? []}
+    <Table<Draft> rowKey="id" pagination={false} loading={drafts.isPending} dataSource={drafts.data?.slice(0, 25) ?? []}
       locale={{ emptyText: '暂无草稿' }} columns={[
         { title: '主题', render: (_, row) => <Button type="link" onClick={() => open(row)}>{row.content.subject || '无主题'}</Button> },
         { title: '更新时间', render: (_, row) => new Date(row.updated_at).toLocaleString('zh-CN') },
       ]} />
+    <MailPages page={page} count={drafts.data?.length ?? 0} change={setPage} />
   </>;
 }
 
-function Outbox() {
-  const [active, setActive] = useState<string | null>(null);
+function Outbox({initialBatch}: {initialBatch: string | null}) {
+  const [active, setActive] = useState<string | null>(initialBatch);
   const [delivery, setDelivery] = useState<string | null>(null);
   const [schedule, setSchedule] = useState('');
   const [replacement, setReplacement] = useState<Batch | null>(null);
   const cache = useQueryClient();
-  const batches = useQuery({ queryKey: ['mail-batches'], queryFn: async () =>
-    z.array(summarySchema).parse(await api.get('/api/v1/mail/batches').json()) });
+  const [page, setPage] = useState(0);
+  const [recipient, setRecipient] = useState('');
+  const [state, setState] = useState('');
+  const [day, setDay] = useState('');
+  const [review, setReview] = useState<string | null>(null);
+  const [evidence, setEvidence] = useState('');
+  const [accepted, setAccepted] = useState<boolean>();
+  const reconcile = useMutation({
+    mutationFn: () => api.post(`/api/v1/mail/deliveries/${review}/reconcile`, {json: {accepted, evidence}}),
+    onSuccess: async () => { setReview(null); await Promise.all([
+      cache.invalidateQueries({queryKey: ['mail-batches']}), cache.invalidateQueries({queryKey: ['customers']})
+    ]); },
+  });
+  const batches = useQuery({ queryKey: ['mail-batches', 'list', page, recipient, state, day], queryFn: async () => {
+    const params = new URLSearchParams({offset: String(page * 25), limit: "26", recipient});
+    if (state) params.set('status', state);
+    if (day) {
+      const start = new Date(day + 'T00:00:00');
+      const end = new Date(start); end.setDate(end.getDate() + 1);
+      params.set('start', start.toISOString()); params.set('end', end.toISOString());
+    }
+    return z.array(summarySchema).parse(await api.get('/api/v1/mail/batches', {searchParams: params}).json());
+  }});
   const detail = useQuery({ queryKey: ['mail-batches', active], enabled: active !== null, refetchInterval: 2000,
     queryFn: async () => active ? batchSchema.parse(await api.get(`/api/v1/mail/batches/${active}`).json()) : null });
   const cancel = useMutation({
@@ -303,9 +348,15 @@ function Outbox() {
     },
   });
   return <>
+    <div className="resource-toolbar">
+      <Input.Search className="filters" aria-label="筛选收件人" placeholder="搜索收件邮箱" allowClear onSearch={v => {setRecipient(v.trim()); setPage(0);}} />
+      <Select aria-label="投递状态" placeholder="全部状态" allowClear onChange={v => {setState(v ?? ''); setPage(0);}}
+        options={Object.entries(status).filter(([key]) => key !== 'preview').map(([value,label]) => ({value,label}))} />
+      <label>计划日期 <input type="date" value={day} onChange={e => {setDay(e.target.value); setPage(0);}} /></label>
+    </div>
     {batches.isError && <Alert type="error" message={errorText(batches.error)} />}
     <Table<z.infer<typeof summarySchema>> rowKey="id" pagination={false} loading={batches.isPending}
-      dataSource={batches.data ?? []} scroll={{ x: 620 }} locale={{ emptyText: '暂无投递批次' }} columns={[
+      dataSource={batches.data?.slice(0, 25) ?? []} scroll={{ x: 620 }} locale={{ emptyText: '暂无投递批次' }} columns={[
         { title: '计划时间', render: (_, row) => <Button type="link" onClick={() => { cancel.reset(); setActive(row.id); }}>
           {dateTime(row.scheduled_at, row.time_zone)}</Button> },
         { title: '收件人', width: '36%', render: (_, row) => {
@@ -319,6 +370,15 @@ function Outbox() {
         } },
         { title: '发件人', dataIndex: 'sender' }, { title: '邮件数', dataIndex: 'count', width: 84 },
       ]} />
+    <MailPages page={page} count={batches.data?.length ?? 0} change={setPage} />
+    <Modal title="核实投递结果" open={review !== null} onCancel={() => setReview(null)} okText="保存核实结果"
+      okButtonProps={{disabled: accepted === undefined || !evidence.trim()}} confirmLoading={reconcile.isPending} onOk={() => reconcile.mutate()}>
+      {reconcile.isError && <Alert type="error" message={errorText(reconcile.error)} />}
+      <Select aria-label="服务商核实结果" placeholder="选择核实结果" value={accepted === undefined ? null : String(accepted)}
+        onChange={v => setAccepted(v === 'true')} options={[{value:'true',label:'已确认发送'},{value:'false',label:'已确认未发送'}]} />
+      <Input.TextArea aria-label="核实依据" placeholder="填写服务商记录编号或核实依据" value={evidence} maxLength={1000}
+        onChange={e => setEvidence(e.target.value)} />
+    </Modal>
     <Modal title="投递详情" open={active !== null} onCancel={() => setActive(null)} width={700}
       footer={<Space><Button onClick={() => setActive(null)}>关闭</Button>
         <Button danger loading={cancel.isPending} disabled={!detail.data?.deliveries.some((mail) => mail.status === 'queued' || mail.status === 'frozen')}
@@ -327,7 +387,9 @@ function Outbox() {
       {(detail.isError || cancel.isError || cancelOne.isError) &&
         <Alert type="error" message={errorText(detail.error ?? cancel.error ?? cancelOne.error)} />}
       {detail.data && <BatchDetails batch={detail.data} actions={(mail) =>
-        ['queued', 'frozen', 'failed'].includes(mail.status) ? <Space wrap>
+        mail.status === 'uncertain' ? <Button onClick={() => {
+          setAccepted(undefined); setEvidence(''); reconcile.reset(); setReview(mail.id);
+        }}>核实结果</Button> : ['queued', 'frozen', 'failed'].includes(mail.status) ? <Space wrap>
           <Button onClick={() => {
             prepare.reset(); approve.reset(); setSchedule(''); setReplacement(null); setDelivery(mail.id);
           }}>{mail.status === 'failed' ? '预览重试' : '改期'}</Button>
@@ -348,19 +410,24 @@ function Outbox() {
 }
 
 export function Mail() {
-  const [tab, setTab] = useState('compose');
+  const [params] = useSearchParams();
+  const batchId = params.get('batch');
+  const inboxId = params.get('inbox');
+  const preselected = recipientSchema.safeParse(useLocation().state);
+  const [recipient, setRecipient] = useState(preselected.success ? preselected.data : null);
+  const [tab, setTab] = useState(batchId ? 'outbox' : inboxId ? 'inbox' : 'compose');
   const [draft, setDraft] = useState<Draft | null>(null);
   const [reply, setReply] = useState<Reply | null>(null);
   const [composeKey, setComposeKey] = useState(0);
   return <>
     <div className="page-heading"><h1>邮件</h1>
-      <Button onClick={() => { setDraft(null); setReply(null); setComposeKey((key) => key + 1); setTab('compose'); }}>新建草稿</Button>
+      <Button onClick={() => { setDraft(null); setReply(null); setRecipient(null); setComposeKey((key) => key + 1); setTab('compose'); }}>新建草稿</Button>
     </div>
     <Tabs activeKey={tab} onChange={setTab} items={[
-      { key: 'compose', label: '撰写邮件', children: <Composer opened={draft} reply={reply} key={composeKey} /> },
-      { key: 'inbox', label: '收件箱', children: <Inbox reply={(next) => { setDraft(null); setReply(next); setComposeKey((key) => key + 1); setTab('compose'); }} /> },
+      { key: 'compose', label: '撰写邮件', children: <Composer opened={draft} reply={reply} recipient={recipient} key={composeKey} /> },
+      { key: 'inbox', label: '收件箱', children: <Inbox initialMessage={inboxId} reply={(next) => { setDraft(null); setReply(next); setComposeKey((key) => key + 1); setTab('compose'); }} /> },
       { key: 'drafts', label: '草稿', children: <Drafts open={(next) => { setDraft(next); setReply(null); setComposeKey((key) => key + 1); setTab('compose'); }} /> },
-      { key: 'outbox', label: '发件箱', children: <Outbox /> },
+      { key: 'outbox', label: '发件箱', children: <Outbox initialBatch={batchId} /> },
       { key: 'settings', label: '邮箱设置', children: <MailboxSettings /> },
     ]} />
   </>;
