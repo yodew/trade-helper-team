@@ -3,16 +3,28 @@ set -euo pipefail
 
 app_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 platform="$(uname -s)"
+init_new=0
+if [[ "${1:-}" == --init-new ]]; then init_new=1; shift; fi
+[[ $# == 0 ]] || { printf '%s\n' '用法：./install.sh [--init-new]' >&2; exit 2; }
 host="${TRADE_HELPER_HOST:-}"
 bind_ip="${TRADE_HELPER_BIND_IP:-}"
 data_dir="${TRADE_HELPER_DATA_DIR:-$HOME/.trade-helper-team}"
-data_dir="$(mkdir -p "$data_dir" && cd "$data_dir" && pwd)"
-backup_dir="${TRADE_HELPER_BACKUP_DIR:-$data_dir/backups}"
-backup_dir="$(mkdir -p "$backup_dir" && cd "$backup_dir" && pwd)"
+backup_dir="${TRADE_HELPER_BACKUP_DIR:-}"
+registry_dir="$HOME/.config/trade-helper-team"
+source "$app_dir/ops/deployment-preflight.sh"
+umask 077
+[[ -n "$backup_dir" && -d "$backup_dir" ]] ||
+  die '请将 TRADE_HELPER_BACKUP_DIR 指向已挂载备份卷上的现有目录。'
+if [[ ! -d "$data_dir" ]]; then
+  [[ "$init_new" == 1 ]] || die "找不到原数据目录：$data_dir"
+  persistent_path "$data_dir"
+  mkdir -p "$data_dir"
+fi
+data_dir="$(cd "$data_dir" && pwd -P)"
+backup_dir="$(cd "$backup_dir" && pwd -P)"
 for directory in "$data_dir" "$backup_dir"; do
   if [[ "$directory" == *$'\n'* || "$directory" == *'$'* || "$directory" == *'#'* ]]; then
-    printf '%s\n' '路径不能包含换行、美元符号或 # 字符' >&2
-    exit 2
+    die '路径不能包含换行、美元符号或 # 字符'
   fi
 done
 release="${TRADE_HELPER_RELEASE:-0.1.0}"
@@ -43,15 +55,21 @@ case "$platform" in
     ;;
   *) printf '%s\n' '当前支持 Ubuntu 和 Apple Silicon macOS' >&2; exit 2 ;;
 esac
+begin_installation
 printf '%s\n' "平台 $platform" "数据目录 $data_dir" "主机名 $host"
 umask 077
 mkdir -p "$data_dir"/{keys,resources}
-if [[ ! -f "$data_dir/keys/mail.key" ]]; then
-  openssl rand -base64 32 >"$data_dir/keys/mail.key"
+if [[ ! -s "$data_dir/keys/mail.key" ]]; then
+  [[ "$init_new" == 1 && ! -e "$data_dir/postgres" && ! -e "$data_dir/database-identity" &&
+     ! -e "$registry_dir/database-identity" && ! -L "$data_dir/keys/mail.key" ]] ||
+    die '原邮件密钥缺失，请恢复原密钥。'
+  openssl rand -base64 32 >"$data_dir/keys/mail.key.new"
+  mv "$data_dir/keys/mail.key.new" "$data_dir/keys/mail.key"
 fi
 
 if [[ "$platform" == Darwin ]]; then
-  exec "$app_dir/ops/install-macos.sh" "$app_dir" "$data_dir" "$host"
+  "$app_dir/ops/install-macos.sh" "$app_dir" "$data_dir" "$host"
+  exit
 fi
 
 if ! command -v docker >/dev/null || ! docker compose version >/dev/null 2>&1; then
@@ -61,6 +79,12 @@ if ! command -v docker >/dev/null || ! docker compose version >/dev/null 2>&1; t
   sudo apt-get install -y docker.io docker-compose-v2
 fi
 sudo systemctl enable --now docker
+mkdir -p "$data_dir"/{postgres,database-guard}
+if [[ "$init_new" == 1 && ! -s "$data_dir/database-identity" && ! -s "$registry_dir/database-identity" ]]; then
+  touch "$data_dir/database-guard/allow-initialization"
+else
+  rm -f "$data_dir/database-guard/allow-initialization"
+fi
 docker_command=(docker)
 if ! docker info >/dev/null 2>&1; then docker_command=(sudo --preserve-env=TRADE_HELPER_RELEASE docker); fi
 env_file="$data_dir/compose.env"
@@ -75,11 +99,11 @@ for key in TRADE_HELPER_HOST TRADE_HELPER_BIND_IP TRADE_HELPER_DATA_DIR TRADE_HE
   mv "$env_file.new" "$env_file"
 done
 printf 'TRADE_HELPER_HOST=%s\nTRADE_HELPER_BIND_IP=%s\nTRADE_HELPER_DATA_DIR=%s\nTRADE_HELPER_BACKUP_DIR=%s\n' "$host" "$bind_ip" "$data_dir" "$backup_dir" >>"$env_file"
-for key in TRADE_HELPER_CODEX_URL TRADE_HELPER_CODEX_TOKEN_FILE TRADE_HELPER_CODEX_MODEL; do
+for key in TRADE_HELPER_CODEX_URL TRADE_HELPER_CODEX_TOKEN_FILE TRADE_HELPER_CODEX_MODEL TRADE_HELPER_DISK_WARNING_PERCENT TRADE_HELPER_DISK_CRITICAL_PERCENT; do
   if [[ "${!key+x}" == x ]]; then
     value="${!key}"
     if [[ "$value" == *$'\n'* || "$value" == *$'\r'* || "$value" == *"'"* || "$value" == *'\' ]]; then
-      printf '%s\n' "连接配置 $key 含有不支持的字符" >&2
+      printf '%s\n' "配置 $key 含有不支持的字符" >&2
       exit 2
     fi
     sed "/^$key=/d" "$env_file" >"$env_file.new"
@@ -96,24 +120,43 @@ if [[ -n "$previous" ]]; then
   old_maintenance() {
     TRADE_HELPER_RELEASE="$previous" "${compose[@]}" run -T --rm --no-deps maintenance python "$@"
   }
+  check_backup_volume
+  identity="$(old_maintenance -c "$identity_probe")"
+  bind_database "$identity"
   if [[ -z "$backup_name" ]] && { [[ "$previous" != "$release" ]] ||
     ! old_maintenance -c 'from trade_helper_team.operations import readiness; readiness()'; }; then
     previous_queue="$(old_maintenance -m trade_helper_team.queue_control status)"
     save_upgrade_state "$previous_queue"
   fi
-  if [[ -n "$backup_name" && ! -d "$backup_dir/$backup_name" ]]; then
+  if [[ -n "$backup_name" ]]; then
+    verify_upgrade_backup() {
+      check_backup_volume
+      old_maintenance -c "$backup_program" "$@" "/backups/$backup_name"
+    }
     old_maintenance -m trade_helper_team.queue_control pause
     TRADE_HELPER_RELEASE="$previous" "${compose[@]}" stop proxy web worker
-    old_maintenance -m trade_helper_team.backup create "/backups/$backup_name" --offline
+    if [[ ! -e "$backup_dir/$backup_name" && ! -f "$upgrade_state.verified" ]]; then
+      check_backup_volume
+      old_maintenance -c "$backup_program" create "/backups/$backup_name" --offline
+    fi
+    verify_upgrade_backup verify-upgrade
+    mark_backup_verified
     printf '%s\n' "升级前备份：$backup_dir/$backup_name"
   fi
 fi
+check_backup_volume
+"${compose[@]}" up -d --wait db
+identity="$("${compose[@]}" exec -T db psql -XAt -U trade_helper -d trade_helper -c \
+  "SELECT system_identifier::text || ':' || oid::text FROM pg_control_system(), pg_database WHERE datname=current_database()")"
+bind_database "$identity"
+rm -f "$data_dir/database-guard/allow-initialization"
+started_at="$(date +%s)"
 "${compose[@]}" up -d --build
 ready=0
 ca="$data_dir/team-root.crt"
 for _ in $(seq 1 60); do
   if "${compose[@]}" exec -T proxy cat /data/caddy/pki/authorities/local/root.crt >"$ca.new" 2>/dev/null &&
-    curl -fsS --noproxy '*' --connect-timeout 3 --cacert "$ca.new" --resolve "$host:443:$bind_ip"       "https://$host/api/v1/health/ready" >/dev/null; then
+    curl -fsS --noproxy '*' --connect-timeout 3 --cacert "$ca.new" --resolve "$host:443:$bind_ip" "https://$host/api/v1/health/ready?workers=true&since=$started_at" >/dev/null; then
     mv "$ca.new" "$ca"
     ready=1
     break
@@ -121,6 +164,8 @@ for _ in $(seq 1 60); do
   sleep 2
 done
 [[ "$ready" == 1 ]] || { "${compose[@]}" ps; printf '%s\n' 'HTTPS 或数据库未就绪，请查看 Compose 日志' >&2; exit 1; }
+identity="$("${compose[@]}" exec -T web python -c "$identity_probe")"
+bind_database "$identity"
 if [[ "${previous_queue:-}" == running ]]; then
   "${compose[@]}" exec -T web python -m trade_helper_team.queue_control resume
 fi
@@ -128,8 +173,11 @@ sed '/^TRADE_HELPER_RELEASE=/d' "$env_file" >"$env_file.new"
 printf 'TRADE_HELPER_RELEASE=%s\n' "$release" >>"$env_file.new"
 mv "$env_file.new" "$env_file"
 finish_upgrade
-printf '%s\n' "访问 https://$host/setup" "根证书 $ca"
-if [[ -t 1 ]]; then
-  "${compose[@]}" exec web python -m trade_helper_team.admin_setup || true
+printf '%s\n' "访问 https://$host/login" "根证书 $ca"
+if [[ "$init_new" == 1 ]]; then
+  printf '%s\n' "首次设置 https://$host/setup"
+  if [[ -t 1 ]]; then
+    "${compose[@]}" exec web python -m trade_helper_team.admin_setup || true
+  fi
 fi
 printf '%s\n' "邮箱和 Codex 助手需使用实际账号单独配置。"

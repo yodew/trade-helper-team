@@ -19,10 +19,31 @@ services:
       POSTGRES_USER: trade_helper
       POSTGRES_DB: trade_helper
       POSTGRES_PASSWORD: ${TRADE_HELPER_DB_PASSWORD:?Set the database password}
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        if [ ! -s "$$PGDATA/PG_VERSION" ] || [ ! -s "$$PGDATA/global/pg_control" ]; then
+          test -f /bootstrap/allow-initialization || {
+            echo "Existing PostgreSQL data is missing. Restore the original volume." >&2
+            exit 1
+          }
+        fi
+        exec docker-entrypoint.sh postgres
     volumes:
-      - ${TRADE_HELPER_DATA_DIR}/postgres:/var/lib/postgresql/data
+      - type: bind
+        source: ${TRADE_HELPER_DATA_DIR}/postgres
+        target: /var/lib/postgresql/data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${TRADE_HELPER_DATA_DIR}/database-guard
+        target: /bootstrap
+        read_only: true
+        bind:
+          create_host_path: false
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "trade_helper", "-d", "trade_helper"]
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "trade_helper", "-d", "trade_helper"]
       interval: 3s
       timeout: 3s
       retries: 20
@@ -38,6 +59,8 @@ services:
       TRADE_HELPER_MAIL_KEY_FILE: /data/keys/mail.key
       TRADE_HELPER_CODEX_URL: ${TRADE_HELPER_CODEX_URL:-}
       TRADE_HELPER_CODEX_MODEL: ${TRADE_HELPER_CODEX_MODEL:-}
+      TRADE_HELPER_DISK_WARNING_PERCENT: ${TRADE_HELPER_DISK_WARNING_PERCENT:-20}
+      TRADE_HELPER_DISK_CRITICAL_PERCENT: ${TRADE_HELPER_DISK_CRITICAL_PERCENT:-10}
     depends_on:
       db:
         condition: service_healthy
@@ -47,8 +70,19 @@ services:
     user: "${TRADE_HELPER_UID}:${TRADE_HELPER_GID}"
     environment: *app-env
     volumes:
-      - ${TRADE_HELPER_DATA_DIR}/resources:/data/resources
-      - ${TRADE_HELPER_DATA_DIR}/keys:/data/keys:ro
+      - &resources
+        type: bind
+        source: ${TRADE_HELPER_DATA_DIR}/resources
+        target: /data/resources
+        bind:
+          create_host_path: false
+      - &keys
+        type: bind
+        source: ${TRADE_HELPER_DATA_DIR}/keys
+        target: /data/keys
+        read_only: true
+        bind:
+          create_host_path: false
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/ready', timeout=3).close()"]
       interval: 3s
@@ -67,8 +101,8 @@ services:
       TRADE_HELPER_CODEX_TOKEN_FILE: ${TRADE_HELPER_CODEX_TOKEN_FILE:-}
       TRADE_HELPER_BACKUP_DIR: /backups
     volumes:
-      - ${TRADE_HELPER_DATA_DIR}/resources:/data/resources
-      - ${TRADE_HELPER_DATA_DIR}/keys:/data/keys:ro
+      - *resources
+      - *keys
       - ${TRADE_HELPER_BACKUP_DIR}:/backups:ro
     depends_on:
       migrate:
@@ -81,5 +115,10 @@ services:
     command: ["python", "-m", "trade_helper_team.backup"]
     environment: *app-env
     volumes:
-      - ${TRADE_HELPER_DATA_DIR}/resources:/data/resources
-      - ${TRADE_HELPER_BACKUP_DIR}:/backups
+      - *resources
+      - *keys
+      - type: bind
+        source: ${TRADE_HELPER_BACKUP_DIR}
+        target: /backups
+        bind:
+          create_host_path: false

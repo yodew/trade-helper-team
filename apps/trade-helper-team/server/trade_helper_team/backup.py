@@ -11,14 +11,18 @@ from typing import Annotated, Final
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import text
-from sqlalchemy.engine import make_url
+from sqlalchemy.engine import Connection, make_url
 
 from .database import database
-from .queue_control import apply
 
 MANIFEST: Final = "manifest.json"
 DUMP: Final = "database.dump"
 FILES: Final = "resources"
+DATABASE_IDENTITY: Final = """
+    SELECT system_identifier::text || ':' || oid::text
+    FROM pg_control_system(), pg_database WHERE datname=current_database()
+"""
+Sha256 = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 
 
 class BackupError(Exception):
@@ -33,7 +37,7 @@ class Entry(BaseModel):
     path: Annotated[
         str, StringConstraints(pattern=r"^(database\.dump|resources/[0-9a-f]{32})$")
     ]
-    sha256: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+    sha256: Sha256
     size_bytes: Annotated[int, Field(ge=0)]
 
 
@@ -42,8 +46,12 @@ class Manifest(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    version: Annotated[int, Field(ge=1, le=1)] = 1
+    version: Annotated[int, Field(ge=1, le=2)] = 1
     entries: tuple[Entry, ...]
+    database_identity: (
+        Annotated[str, StringConstraints(pattern=r"^[0-9]+:[0-9]+$")] | None
+    ) = None
+    key_sha256: Sha256 | None = None
 
 
 def db_environment() -> dict[str, str]:
@@ -63,24 +71,92 @@ def db_environment() -> dict[str, str]:
     return fs | {name: value for name, value in values.items() if value is not None}
 
 
-def entry(root: Path, relative: str) -> Entry:
+def digest_file(path: Path) -> tuple[str, int]:
     """Hash a regular file without following symlinks."""
-    path = root / relative
     if path.is_symlink() or not path.is_file() or path.parent.is_symlink():
-        raise BackupError(f"Backup file is missing or unsafe: {relative}")
+        raise BackupError(f"Backup file is missing or unsafe: {path.name}")
     with path.open("rb") as stream:
         checksum = hashlib.file_digest(stream, "sha256").hexdigest()
-    return Entry(path=relative, sha256=checksum, size_bytes=path.stat().st_size)
+        return checksum, os.fstat(stream.fileno()).st_size
+
+
+def entry(root: Path, relative: str) -> Entry:
+    """Record a file's digest and size under its archive path."""
+    checksum, size = digest_file(root / relative)
+    return Entry(path=relative, sha256=checksum, size_bytes=size)
+
+
+def protect_snapshot(connection: Connection) -> None:
+    """Require a paused queue and exclude the three background workers."""
+    paused = connection.execute(
+        text("SELECT delivery_paused FROM operations_control WHERE id=1")
+    ).scalar_one()
+    if not paused:
+        raise BackupError("Pause delivery and stop web, proxy and workers before backup")
+    for lock in (54017621, 54017622, 54017623):
+        if not connection.execute(
+            text("SELECT pg_try_advisory_xact_lock(:lock)"), {"lock": lock}
+        ).scalar_one():
+            raise BackupError("Stop all workers before backup")
+
+
+def mail_key_digest() -> str:
+    """Fingerprint the original mail key without storing it in the snapshot."""
+    digest, size = digest_file(Path(os.environ["TRADE_HELPER_MAIL_KEY_FILE"]))
+    if not size:
+        raise BackupError("The original mail key is required")
+    return digest
+
+
+def check_resource_references(connection: Connection, entries: list[Entry]) -> None:
+    """Reject snapshots missing files still referenced by the database."""
+    inventory = {item.path: item for item in entries}
+    references = connection.execute(
+        text("""
+        SELECT replace(id::text, '-', ''), size_bytes, sha256 FROM resources
+        UNION ALL
+        SELECT replace(attachment->>'id', '-', ''),
+            (attachment->>'size_bytes')::bigint, NULL
+        FROM inbox_messages, jsonb_array_elements(attachments) AS attachment
+        """)
+    )
+    for name, size, digest in references:
+        item = inventory.get(f"{FILES}/{name}")
+        if item is None or item.size_bytes != size or (digest and item.sha256 != digest):
+            raise BackupError(
+                f"Database references a missing or damaged attachment: {name}"
+            )
+
+
+def sync_path(path: Path) -> None:
+    """Flush snapshot files and directory entries before reporting success."""
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 def snapshot(destination: Path) -> None:
-    """Write a new backup directory atomically after verifying every copied file."""
-    resources = Path(os.environ["TRADE_HELPER_RESOURCE_DIR"]).resolve()
-    if destination.exists() or destination.resolve().is_relative_to(resources):
-        raise BackupError(
-            "Choose a new backup path outside the live resource directory"
-        )
-    destination.parent.mkdir(parents=True, exist_ok=True)
+    """Publish the database and resources together on the mounted backup volume."""
+    resources = Path(os.environ["TRADE_HELPER_RESOURCE_DIR"])
+    if resources.is_symlink() or not resources.is_dir():
+        raise BackupError("The live resource directory is missing or unsafe")
+    if (
+        destination.exists()
+        or destination.is_symlink()
+        or not destination.parent.is_dir()
+    ):
+        raise BackupError("Choose a new backup path on an existing backup volume")
+    if resources.stat().st_dev == destination.parent.stat().st_dev:
+        raise BackupError("The backup volume must differ from the live resource volume")
+    with database().begin() as connection:
+        protect_snapshot(connection)
+        write_snapshot(destination, resources, connection)
+
+
+def write_snapshot(destination: Path, resources: Path, connection: Connection) -> None:
+    """Verify and flush a private staging directory before publishing it."""
     with TemporaryDirectory(dir=destination.parent, prefix=".snapshot-") as temporary:
         stage = Path(temporary) / "snapshot"
         stage.mkdir(mode=0o700)
@@ -91,48 +167,94 @@ def snapshot(destination: Path) -> None:
             check=True,
         )
         entries = [entry(stage, DUMP)]
-        if resources.exists():
-            for source in sorted(resources.iterdir()):
-                if not (
-                    len(source.name) == 32
-                    and set(source.name) <= set("0123456789abcdef")
-                ):
-                    continue
-                if source.is_symlink() or not source.is_file():
-                    raise BackupError("Unexpected resource storage entry")
-                shutil.copyfile(source, stage / FILES / source.name)
-                entries.append(entry(stage, f"{FILES}/{source.name}"))
+        for source in sorted(resources.iterdir()):
+            if len(source.name) != 32 or set(source.name) - set("0123456789abcdef"):
+                continue
+            expected = digest_file(source)
+            shutil.copyfile(source, stage / FILES / source.name)
+            copied = entry(stage, f"{FILES}/{source.name}")
+            if (copied.sha256, copied.size_bytes) != expected:
+                raise BackupError(f"Snapshot copy failed verification: {source.name}")
+            entries.append(copied)
+        check_resource_references(connection, entries)
+        manifest = Manifest(
+            version=2,
+            database_identity=connection.execute(text(DATABASE_IDENTITY)).scalar_one(),
+            key_sha256=mail_key_digest(),
+            entries=tuple(entries),
+        )
         (stage / MANIFEST).write_text(
-            Manifest(entries=tuple(entries)).model_dump_json(indent=2), encoding="utf-8"
+            manifest.model_dump_json(indent=2), encoding="utf-8"
         )
         verify(stage)
+        for item in manifest.entries:
+            sync_path(stage / item.path)
+        for path in (stage / MANIFEST, stage / FILES, stage):
+            sync_path(path)
         stage.rename(destination)
+        sync_path(destination.parent)
 
 
 def verify(backup: Path) -> Manifest:
     """Check the manifest, mandatory dump and each declared file."""
-    if (backup / MANIFEST).is_symlink():
+    if backup.is_symlink() or (backup / MANIFEST).is_symlink():
         raise BackupError("Unsafe manifest")
     manifest = Manifest.model_validate_json((backup / MANIFEST).read_bytes())
     names = [item.path for item in manifest.entries]
     if DUMP not in names or len(set(names)) != len(names):
         raise BackupError("Missing database dump or repeated manifest file")
+    if manifest.version == 2 and not (
+        manifest.database_identity and manifest.key_sha256
+    ):
+        raise BackupError("Missing database or key fingerprint")
     for expected in manifest.entries:
         if entry(backup, expected.path) != expected:
             raise BackupError(f"Integrity check failed: {expected.path}")
+    subprocess.run(
+        ["pg_restore", "--file", os.devnull, str(backup / DUMP)], check=True
+    )
     return manifest
 
 
-def restore(backup: Path) -> None:
-    """Restore to an empty environment and fence all historical pending sends."""
+def verify_upgrade(backup: Path) -> None:
+    """Check the saved snapshot against the original deployment before migrating."""
     manifest = verify(backup)
-    resources = Path(os.environ["TRADE_HELPER_RESOURCE_DIR"]).resolve()
+    with database().connect() as connection:
+        identity = connection.execute(text(DATABASE_IDENTITY)).scalar_one()
+    if (
+        manifest.version != 2
+        or manifest.database_identity != identity
+        or manifest.key_sha256 != mail_key_digest()
+    ):
+        raise BackupError(
+            "The upgrade snapshot belongs to a different database or mail key"
+        )
+
+
+def restore(backup: Path, *, allow_legacy: bool = False) -> None:
+    """Restore to an empty environment and fence all historical pending sends."""
+    from .queue_control import RESTORE_FENCE
+
+    manifest = verify(backup)
+    key_digest = mail_key_digest()
+    if manifest.version == 1:
+        if not allow_legacy:
+            raise BackupError("Confirm the original key before restoring a legacy snapshot")
+    elif manifest.key_sha256 != key_digest:
+        raise BackupError("The restore target must use the original mail key")
+    resources = Path(os.environ["TRADE_HELPER_RESOURCE_DIR"])
+    if resources.is_symlink() or resources.resolve().is_relative_to(backup.resolve()):
+        raise BackupError("Choose a separate, empty resource directory")
     if resources.exists() and any(resources.iterdir()):
         raise BackupError("The target resource directory must be empty")
     with database().connect() as connection:
+        target_identity = connection.execute(text(DATABASE_IDENTITY)).scalar_one()
+        if target_identity == manifest.database_identity:
+            raise BackupError("Restore must use a different database from the snapshot source")
         count = connection.execute(
             text("""
-            SELECT count(*) FROM pg_tables WHERE schemaname='public'
+            SELECT count(*) FROM pg_class JOIN pg_namespace ON relnamespace=pg_namespace.oid
+            WHERE nspname='public'
         """)
         ).scalar_one()
         if count:
@@ -147,23 +269,32 @@ def restore(backup: Path) -> None:
                 shutil.copyfile(backup / item.path, target)
                 if entry(Path(staging), item.path) != item:
                     raise BackupError(f"Restore copy did not verify: {item.path}")
+                sync_path(target)
+        script = Path(staging) / "restore.sql"
+        subprocess.run(
+            ["pg_restore", "--no-owner", "--file", str(script), str(backup / DUMP)],
+            check=True,
+        )
+        sync_path(staged)
+        if resources.exists():
+            resources.rmdir()
+        staged.rename(resources)
+        sync_path(resources.parent)
+        # On failure leave the isolated resources for diagnosis. SQL rolls back.
         subprocess.run(
             [
-                "pg_restore",
-                "--dbname",
-                db_environment().get("PGDATABASE", "postgres"),
-                "--no-owner",
-                "--exit-on-error",
+                "psql",
+                "--no-psqlrc",
                 "--single-transaction",
-                str(backup / DUMP),
+                "--set=ON_ERROR_STOP=1",
+                "--file",
+                str(script),
+                "--command",
+                RESTORE_FENCE,
             ],
             env=db_environment(),
             check=True,
         )
-        apply("after-restore")
-        if resources.exists():
-            resources.rmdir()
-        staged.rename(resources)
 
 
 def note_backup(path: Path, action: str) -> None:
@@ -184,8 +315,13 @@ def main() -> int:
                 note_backup(Path(destination), "created")
             case ["verify", source]:
                 verify(Path(source))
+            case ["verify-upgrade", source]:
+                verify_upgrade(Path(source))
             case ["restore", source, "--offline", "--confirm-empty-target"]:
                 restore(Path(source))
+                note_backup(Path(source), "restored")
+            case ["restore", source, "--offline", "--confirm-empty-target", "--confirm-legacy-key"]:
+                restore(Path(source), allow_legacy=True)
                 note_backup(Path(source), "restored")
             case _:
                 sys.stderr.write(

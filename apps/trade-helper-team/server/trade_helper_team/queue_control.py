@@ -8,6 +8,15 @@ from sqlalchemy import text
 from .database import database
 
 Action = Literal["pause", "resume", "after-restore"]
+RESTORE_FENCE = """
+    UPDATE public.operations_control SET delivery_paused=true WHERE id=1;
+    UPDATE public.mail_deliveries
+    SET status='uncertain',reason='restored_backup',finished_at=now()
+    WHERE status IN ('queued','sending','frozen');
+    UPDATE public.mail_batches SET expires_at=now() WHERE confirmed_at IS NULL;
+    UPDATE public.assistant_jobs SET status='cancelled',reason='restored_backup',payload='{}'::jsonb
+    WHERE status IN ('queued','running');
+"""
 
 
 def apply(action: Action) -> None:
@@ -21,24 +30,7 @@ def apply(action: Action) -> None:
         ).scalar_one()
         match action:
             case "after-restore":
-                connection.execute(
-                    text("""
-                    UPDATE mail_deliveries
-                    SET status='uncertain',reason='restored_backup',finished_at=now()
-                    WHERE status IN ('queued','sending','frozen')
-                """)
-                )
-                connection.execute(
-                    text("""
-                    UPDATE mail_batches SET expires_at=now() WHERE confirmed_at IS NULL
-                """)
-                )
-                connection.execute(
-                    text("""
-                    UPDATE assistant_jobs SET status='cancelled',reason='restored_backup',payload='{}'::jsonb
-                    WHERE status IN ('queued','running')
-                """)
-                )
+                connection.execute(text(RESTORE_FENCE))
             case "pause" | "resume":
                 return
             case unreachable:

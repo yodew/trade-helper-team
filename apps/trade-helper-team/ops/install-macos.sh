@@ -15,8 +15,11 @@ HOMEBREW_NO_AUTO_UPDATE=1 brew install uv node postgresql@16 caddy
 if ! command -v pnpm >/dev/null; then HOMEBREW_NO_AUTO_UPDATE=1 brew install pnpm; fi
 pg_bin="/opt/homebrew/opt/postgresql@16/bin"
 mkdir -p "$data_dir"/{postgres,socket,logs,caddy,release,services,bin}
+platform=Darwin
+source "$app_dir/ops/deployment-preflight.sh"
 release="${TRADE_HELPER_RELEASE:-0.1.0}"
-backup_dir="${TRADE_HELPER_BACKUP_DIR:-$data_dir/backups}"
+backup_dir="${TRADE_HELPER_BACKUP_DIR:?Set the mounted backup directory}"
+registry_dir="$HOME/.config/trade-helper-team"
 server="$data_dir/release/server"
 source "$app_dir/ops/upgrade-state.sh"
 load_upgrade_state
@@ -27,20 +30,32 @@ if [[ -s "$data_dir/release-version" ]]; then
   TRADE_HELPER_DATABASE_URL="$("$server/.venv/bin/python" -c 'from urllib.parse import quote; import sys; print("postgresql+psycopg:///" + quote(sys.argv[1]) + "?host=" + quote(sys.argv[2],safe=""))' "$account" "$data_dir/socket")"
 fi
 if [[ -n "$previous" ]]; then
+  check_backup_volume
+  identity="$(cd "$server" && "$server/.venv/bin/python" -c "$identity_probe")"
+  bind_database "$identity"
   if [[ -z "$backup_name" ]] && { [[ "$previous" != "$release" ]] ||
     ! (cd "$server" && "$server/.venv/bin/python" -c 'from trade_helper_team.operations import readiness; readiness()'); }; then
     previous_queue="$(cd "$server" && "$server/.venv/bin/python" -m trade_helper_team.queue_control status)"
     save_upgrade_state "$previous_queue"
   fi
-  if [[ -n "$backup_name" && ! -d "$backup_dir/$backup_name" ]]; then
+  if [[ -n "$backup_name" ]]; then
     export TRADE_HELPER_RESOURCE_DIR="$data_dir/resources"
+    export TRADE_HELPER_MAIL_KEY_FILE="$data_dir/keys/mail.key"
+    snapshot_operation() {
+      check_backup_volume
+      (cd "$server" && PATH="$pg_bin:$PATH" "$server/.venv/bin/python" -c "$backup_program" "$@")
+    }
     (cd "$server" && "$server/.venv/bin/python" -m trade_helper_team.queue_control pause)
     for role in proxy web worker; do
       if sudo launchctl print "system/local.trade-helper-team.$role" >/dev/null 2>&1; then
         sudo launchctl bootout "system/local.trade-helper-team.$role"
       fi
     done
-    (cd "$server" && PATH="$pg_bin:$PATH" "$server/.venv/bin/python" -m trade_helper_team.backup create "$backup_dir/$backup_name" --offline)
+    if [[ ! -e "$backup_dir/$backup_name" && ! -f "$upgrade_state.verified" ]]; then
+      snapshot_operation create "$backup_dir/$backup_name" --offline
+    fi
+    snapshot_operation verify-upgrade "$backup_dir/$backup_name"
+    mark_backup_verified
     printf '%s\n' "升级前备份：$backup_dir/$backup_name"
   fi
 fi
@@ -57,6 +72,9 @@ rsync -a --exclude='._*' --exclude=.DS_Store --exclude=node_modules --exclude=di
   uv sync --locked --python 3.12 --no-dev
 )
 if [[ ! -f "$data_dir/postgres/PG_VERSION" ]]; then
+  [[ -s "$data_dir/initializing" && ! -e "$data_dir/release-version" &&
+     ! -e "$data_dir/database-identity" && ! -e "$registry_dir/database-identity" ]] ||
+    die '原 PostgreSQL 数据缺失，安装已停止。'
   "$pg_bin/initdb" --encoding=UTF8 --no-locale --auth-local=peer --auth-host=scram-sha-256 -D "$data_dir/postgres"
 fi
 server="$data_dir/release/server"
@@ -126,17 +144,25 @@ for _ in $(seq 1 60); do
   if "$pg_bin/pg_isready" -h "$data_dir/socket" -d postgres >/dev/null; then break; fi
   sleep 1
 done
-if ! "$pg_bin/psql" -h "$data_dir/socket" -d postgres -Atc 'SELECT datname FROM pg_database' | grep -Fqx "$account"; then
+databases="$("$pg_bin/psql" -h "$data_dir/socket" -d postgres -Atc 'SELECT datname FROM pg_database')"
+if ! grep -Fqx "$account" <<<"$databases"; then
+  [[ -s "$data_dir/initializing" && ! -e "$data_dir/release-version" &&
+     ! -e "$data_dir/database-identity" && ! -e "$registry_dir/database-identity" ]] ||
+    die "原数据库缺失：$account"
   "$pg_bin/createdb" -h "$data_dir/socket" "$account"
 fi
+identity="$(cd "$server" && "$server/.venv/bin/python" -c "$identity_probe")"
+bind_database "$identity"
+check_backup_volume
 (cd "$server" && "$server/.venv/bin/alembic" upgrade head)
+started_at="$(date +%s)"
 load_service web
 load_service worker
 load_service proxy
 ready=0
 for _ in $(seq 1 30); do
   if curl -fsS --connect-timeout 3 --noproxy '*' --cacert "$data_dir/caddy/caddy/pki/authorities/local/root.crt" \
-      --resolve "$host:8443:127.0.0.1" "https://$host:8443/api/v1/health/ready" >/dev/null 2>&1; then
+      --resolve "$host:8443:127.0.0.1" "https://$host:8443/api/v1/health/ready?workers=true&since=$started_at" >/dev/null 2>&1; then
     ready=1
     break
   fi
@@ -147,7 +173,10 @@ if [[ "${previous_queue:-}" == running ]]; then
   (cd "$server" && "$server/.venv/bin/python" -m trade_helper_team.queue_control resume)
 fi
 finish_upgrade
-printf '%s\n' "访问 https://$host:8443/setup" "根证书 $data_dir/caddy/caddy/pki/authorities/local/root.crt"
-if [[ -t 1 ]]; then
-  (cd "$server" && "$server/.venv/bin/python" -m trade_helper_team.admin_setup) || true
+printf '%s\n' "访问 https://$host:8443/login" "根证书 $data_dir/caddy/caddy/pki/authorities/local/root.crt"
+if [[ -z "$previous" ]]; then
+  printf '%s\n' "首次设置 https://$host:8443/setup"
+  if [[ -t 1 ]]; then
+    (cd "$server" && "$server/.venv/bin/python" -m trade_helper_team.admin_setup) || true
+  fi
 fi

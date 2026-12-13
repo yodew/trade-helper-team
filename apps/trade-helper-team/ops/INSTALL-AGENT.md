@@ -2,11 +2,13 @@
 
 把本文件的链接交给 Codex 或有目标主机终端权限的 Agent，请其按本手册安装并验收。先定位链接对应的仓库或同版本完整发布包。单独下载 Markdown 时，需要同时取得包含 `install.sh`、`ops/`、`server/` 和 `web/` 的应用目录。以下命令从该应用目录执行。人工运维参考[部署指南](README.md)。
 
-## 1. 确定目标和现有状态
+## 1. 确认生产主机和原数据
 
 - 确认操作发生在用户授权的目标主机。用 `uname -s`、`uname -m` 和 Linux 的 `/etc/os-release` 区分 Apple Silicon macOS 与 Ubuntu LTS。
-- 读取已有部署的主机名、数据目录、备份目录、发布版本和 AI 连接。已安装时沿用原目录及服务账号，只改本次需要的配置。版本变化按部署指南先备份并进入维护窗口。同版重新执行 macOS 安装也会重启服务。
-- 需要用户提供且无法从现场确认的信息包括团队 HTTPS 主机名、Ubuntu 办公网 IPv4、独立备份位置，以及采用远程 AI 时的可达 TLS 入口。把确实缺少的信息一次问完。请操作者亲自在终端完成 sudo 提权、Codex 登录或首次超管初始化，凭据通过各自的登录界面输入。
+- 从正在运行的 Compose 项目或 launchd 服务核对部署账号、数据目录、备份目录、发布版本和 AI 连接。比对 `~/.config/trade-helper-team/installation` 与实际数据目录。较早版本可能尚无此登记，使用实际服务配置和原有登录、业务记录核对身份。
+- 数据目录应在持久卷中，备份应在独立物理盘或 NAS 上。设置 `TRADE_HELPER_DATA_DIR` 和 `TRADE_HELPER_BACKUP_DIR` 为真实绝对路径，确认备份卷已挂载、目录可写且容量充足。禁止使用临时目录或在数据目录里建备份目录。把原 `keys/mail.key`、部署配置和 Caddy CA 数据安全地存入独立的加密保管位置，验证授权人员能取回。
+- 已部署实例用原账号、原数据目录和匹配的发布包升级。若找不到实例的数据库、资源目录、原密钥或版本记录，或身份核对失败，停止并保护现场。禁止删除或改名现有数据库、清理数据卷、重置管理员、选择临时路径或调用 `--init-new` 继续。
+- 确认从未部署且已获授权时，才使用明确的空数据目录首次安装。需要操作者输入 sudo、Codex 登录或超管密码时，在目标主机的交互环境输入。部署报告只记录路径、状态和检查结果。
 - 主机预检检查所需目录权限、DNS、磁盘和端口占用。Mac 的网页监听用 8443，Ubuntu 的网页监听用 443。优先复用属于本实例的监听进程。授权范围内可改变 Codex 监听端口，发现其它程序占用网页端口时先报告冲突。
 
 ## 2. 安装并启动 Codex App Server
@@ -55,34 +57,33 @@ agent_codex_listen="ws://127.0.0.1:$agent_codex_port"
 ```bash
 export TRADE_HELPER_CODEX_URL="$agent_codex_listen"
 export TRADE_HELPER_CODEX_TOKEN_FILE="$agent_codex_token"
-./install.sh
 ```
 
-执行前按部署指南设置真实的 `TRADE_HELPER_HOST`、`TRADE_HELPER_DATA_DIR`、`TRADE_HELPER_BACKUP_DIR` 和发布版本。确认启动后的 Web、worker 服务配置都使用该 URL。worker 必须能读取令牌文件。
+完成下方安装步骤后，确认 Web、worker 服务都使用该 URL，且 worker 能读取令牌文件。
 
 ### Ubuntu Compose 或跨主机
 
 容器内的 `127.0.0.1` 是容器自身。使用 worker 能解析并信任的 `wss://` 地址。让 TLS 反向代理转发到第 2 步实际监听的回环端口，并透传 WebSocket 握手与认证头。代理外部端口可以与 Codex 监听端口不同。代理配置示例见[部署指南的 AI 部分](README.md#4-配置-codex-app-server)。
 
 1. 确认代理及证书就绪。从部署网络验证实际域名和端口，确认 worker 信任该证书。
-2. 将同一令牌复制到团队数据目录的 `keys/codex-app-server.token`，确保部署账号的容器 UID 能读，保持私有权限。
-3. 首次安装时，将真实的 `TRADE_HELPER_CODEX_URL` 和 `TRADE_HELPER_CODEX_TOKEN_FILE=/data/keys/codex-app-server.token` 导出后运行 `./install.sh`。安装器会把明确传入的连接变量写入 `compose.env`。已有安装可直接更新该文件。跨主机 macOS 也用同一个 `wss://` URL，但令牌路径是原生进程可读的主机绝对路径。
-4. Ubuntu 在原项目执行以下命令。根据既有部署选择 `docker` 或 `sudo docker`，并确保当前 Shell 中没有会覆盖 `compose.env` 的旧 AI 环境变量。
+2. 在 Ubuntu 上，已有部署先把令牌安全地复制到原数据目录中的 `keys/codex-app-server.token`，确保部署账号的容器 UID 能读。全新部署先执行下方安装步骤，待安装器创建目录后再复制令牌，以满足首次安装的空目录检查。
+3. 导出实际的 `TRADE_HELPER_CODEX_URL` 和 `TRADE_HELPER_CODEX_TOKEN_FILE=/data/keys/codex-app-server.token`。Ubuntu 安装器会把明确传入的值写入 `compose.env`。跨主机 macOS 也用同一个 `wss://` URL，令牌路径设置为原生进程可读的主机绝对路径。
 
-```bash
-team_compose=(docker compose --project-name trade-helper-team \
-  --env-file "$TRADE_HELPER_DATA_DIR/compose.env" -f "$PWD/ops/compose.yaml")
-"${team_compose[@]}" up -d web worker
-"${team_compose[@]}" ps -a
-```
+设置了模型覆盖时，保留 `TRADE_HELPER_CODEX_MODEL` 的有效值。换端口时，先验证 App Server 的新监听，再更新代理上游或团队版 URL。仅修改 AI 配置时，按部署指南重载服务。
 
-设置了模型覆盖时，保留 `TRADE_HELPER_CODEX_MODEL` 的有效值。需要换端口时，先改并验证长驻 App Server 的实际监听，再更新代理上游或团队版 URL，然后让相关服务重新加载。网页端口按平台安装器配置独立处理。
+## 4. 安装或升级
 
-## 4. 按实际运行结果验收
+1. 按部署指南准备实际的 `TRADE_HELPER_HOST`、数据和备份路径，以及 Ubuntu 的 `TRADE_HELPER_BIND_IP`。使用完整、可追溯的发布包。已有部署将运行配置和原发布包保留到独立卷。
+2. 首次部署执行 `./install.sh --init-new`。成功后保管生成的原始密钥，完成管理员初始化，并按部署指南完成第一份独立备份及校验。
+3. 升级前安排维护窗口，记录原队列状态，核对一组已有账户、客户和附件供升级后复查。用原部署参数执行 `TRADE_HELPER_RELEASE=<实际版本> ./install.sh`，将占位符替换为发布版本。安装器暂停投递，停止业务服务，校验独立卷上的快照后才迁移。记录快照路径。升级重试须使用同一目标发布包和同一备份路径。
+4. 任一检查失败时保留原目录、加密密钥、快照和 `upgrade-state`。不要清理旧 PostgreSQL 目录，也不要通过新的 Compose 项目绕过升级。需恢复时依照[独立恢复流程](README.md#恢复到独立目标)操作，保持投递暂停，核验账户、客户、附件和历史邮件后再由操作者决定回切。
+
+## 5. 按实际运行结果验收
 
 1. 用正确主机名和可信根证书访问 `/api/v1/health/ready`，要求 HTTP 200。检查实际登录页 `/login`。新环境让操作者通过 `/setup` 完成首次超管初始化。
 2. 检查 Web 和 worker 的有效 `TRADE_HELPER_CODEX_URL`。Ubuntu 可分别执行 `"${team_compose[@]}" exec -T web printenv TRADE_HELPER_CODEX_URL` 和 worker 对应命令。macOS 从实际加载的 Web、worker 服务配置核对对应键值。报告 URL、服务状态和可访问性，凭据保持在本机。
 3. 超管登录后查看「系统状态」，确认 SMTP、IMAP 和助手进程有新心跳。进入「AI 连接」核对当前地址，点击「测试连接」，等待任务显示成功后再汇报 AI 已可用。此测试使用实际 worker 及其连接配置。
-4. 验证首次运行后的保留状态。确认应用和 App Server 都由长驻服务管理器启动，员工入口可以访问。交付时报告平台、登录地址、实际 Codex 监听与团队版连接 URL、各项结果和需要操作者完成的步骤。若登录、TLS 或接入受阻，指出具体环节，将 AI 状态标为待验收。
+4. 确认服务由长驻服务管理器启动。升级后用原账号登录，抽查原有客户，下载并核对附件，检查邮箱连接和投递状态。验证重启后数据路径、身份和账户仍一致。首次部署按团队的数据恢复目标安排备份周期，并至少完成一次隔离恢复演练。
+5. 交付时报告平台、登录地址、数据目录、快照路径和校验结果、Codex 实际监听、团队版连接 URL，以及尚未通过的验收项。密钥、令牌和密码保留在授权存储。
 
 故障定位按「App Server 在指定端口监听 → 代理能转发 → worker 能解析并信任目标 → 令牌匹配 → App Server 已登录且模型可用」执行。避免仅凭网页打开或端口可达就宣布安装完成。
