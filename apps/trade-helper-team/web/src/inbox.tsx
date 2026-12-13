@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Alert, Button, Form, Input, Modal, Space, Table } from 'antd';
+import { Alert, Button, Form, Input, Modal, Select, Space, Table } from 'antd';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { z } from 'zod';
 import { api, errorText } from './api';
@@ -21,6 +21,9 @@ export function Inbox({ reply, initialMessage }: { readonly reply: (reply: Reply
   const [page, setPage] = useState(0);
   const [opened, setOpened] = useState<string | null>(initialMessage);
   const [adding, setAdding] = useState(false);
+  const [linking, setLinking] = useState(false);
+  const [customerSearch, setCustomerSearch] = useState('');
+  const [selectedCustomer, setSelectedCustomer] = useState<string>();
   const cache = useQueryClient();
   const latest = useQuery({ queryKey: ['inbox', 'status'], refetchInterval: 30_000, queryFn: async () =>
     syncState.parse(await api.get('/api/v1/mail/inbox/status').json()) });
@@ -29,6 +32,19 @@ export function Inbox({ reply, initialMessage }: { readonly reply: (reply: Reply
   const current = useQuery({ queryKey: ['inbox', opened], enabled: opened !== null, queryFn: async () => opened ?
     detail.parse(await api.get(`/api/v1/mail/inbox/${opened}`).json()) : null });
   const message = current.data;
+  const customerOptions = useQuery({
+    queryKey: ['customers','inbox-link',customerSearch], enabled: linking && !!opened,
+    queryFn: async () => z.array(z.object({id:z.uuid(),company:z.string(),market:z.string()})).parse(
+      await api.get('/api/v1/customers',{searchParams:{search:customerSearch,limit:25}}).json()),
+  });
+  const linkCustomer = useMutation({
+    mutationFn: (customer_id: string) => api.put(`/api/v1/mail/inbox/${opened}/customer`,{json:{customer_id}}),
+    onSuccess: async () => {
+      setLinking(false);
+      await cache.invalidateQueries({queryKey:['customers']});
+      await current.refetch();
+    },
+  });
   const createCustomer = useMutation({
     mutationFn: (fields: { readonly company: string; readonly market: string }) =>
       api.post(`/api/v1/mail/inbox/${opened}/customer`, { json: fields }),
@@ -56,7 +72,7 @@ export function Inbox({ reply, initialMessage }: { readonly reply: (reply: Reply
           const sender = row.sender_name || row.sender;
           return <>
             <Button type="link" className="inbox-subject" title={subject}
-              onClick={() => { setOpened(row.id); setAdding(false); createCustomer.reset(); }}>
+              onClick={() => { setOpened(row.id); setAdding(false); setLinking(false); createCustomer.reset(); }}>
               <span className="inbox-ellipsis">{subject}</span>
             </Button>
             <div className="inbox-row-meta">
@@ -74,7 +90,7 @@ export function Inbox({ reply, initialMessage }: { readonly reply: (reply: Reply
       ]} />
     <div className="pager"><Button disabled={!page} onClick={() => setPage(page - 1)}>上一页</Button>
       <Button disabled={(messages.data?.length ?? 0) < 25} onClick={() => setPage(page + 1)}>下一页</Button></div>
-    <Modal className="inbox-detail" title={message?.subject || '来信'} open={opened !== null}
+    <Modal className="inbox-detail workspace-detail" title={message?.subject || '来信'} open={opened !== null}
       onCancel={() => setOpened(null)} footer={null} width={700}>
       {current.isPending && <p>正在读取邮件…</p>}
       {current.isError && <Alert type="error" message={errorText(current.error)} />}
@@ -88,7 +104,22 @@ export function Inbox({ reply, initialMessage }: { readonly reply: (reply: Reply
           if (customerId) reply({ id: message.id, subject: message.subject, sender: message.sender, customerId });
         }}>回复</Button> : message.customers.length ? <p>有多位客户匹配，请先核对发件地址。</p> : <>
           <p>发件地址还未匹配到本人客户。</p>
-          {!adding && <Button onClick={() => setAdding(true)}>从此邮件新建客户</Button>}
+          {!adding && !linking && <Space wrap>
+            <Button onClick={() => {
+              linkCustomer.reset(); setSelectedCustomer(undefined); setCustomerSearch(''); setLinking(true);
+            }}>关联已有客户</Button>
+            <Button onClick={() => setAdding(true)}>从此邮件新建客户</Button>
+          </Space>}
+          {linking && <>
+            {linkCustomer.isError && <Alert type="error" message={errorText(linkCustomer.error)} />}
+            <Space wrap><Select<string> aria-label="搜索已有客户" placeholder="搜索本人客户" virtual={false}
+              showSearch={{filterOption:false,onSearch:value => setCustomerSearch(value.slice(0,200))}}
+              options={(customerOptions.data ?? []).map(row => ({value:row.id,label:`${row.company} · ${row.market}`}))}
+              loading={customerOptions.isFetching} onChange={setSelectedCustomer} />
+              <Button type="primary" loading={linkCustomer.isPending} disabled={!selectedCustomer}
+                onClick={() => {if (selectedCustomer) linkCustomer.mutate(selectedCustomer);}}>添加为联系人</Button>
+              <Button onClick={() => setLinking(false)}>取消</Button></Space>
+          </>}
           {adding && <Form layout="vertical" onFinish={(fields: { company: string; market: string }) => createCustomer.mutate(fields)}>
             {createCustomer.isError && <Alert type="error" message={errorText(createCustomer.error)} />}
             <Form.Item name="company" label="公司" rules={[{ required: true, whitespace: true, max: 200 }]}><Input /></Form.Item>

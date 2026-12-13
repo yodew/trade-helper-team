@@ -12,8 +12,9 @@ from sqlalchemy.engine import Connection
 
 from .accounts import CsrfHeader, SessionCookie
 from .customer_models import Company, Contact, Customer, CustomerFields, Market
-from .customers import insert_customer
+from .customers import insert_customer, owned_customer, store_contacts
 from .database import database
+from .delivery_rules import lock_contact_address
 from .mailboxes import mail_employee
 from .resource_storage import resource_path
 
@@ -173,6 +174,46 @@ class NewCustomerFromMessage(BaseModel):
     market: Market
 
 
+def sender_contact(message: IncomingDetail) -> Contact:
+    try:
+        contact = Contact(name=(message.sender_name or message.sender)[:150], email=message.sender)
+    except ValidationError:
+        raise HTTPException(422, "Sender address is invalid") from None
+    if not contact.email:
+        raise HTTPException(422, "Sender address is required")
+    return contact
+
+
+class LinkCustomerFromMessage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    customer_id: UUID
+
+
+@router.put("/{message_id}/customer")
+def link_customer_from_inbox(message_id: UUID, fields: LinkCustomerFromMessage,
+                             session: SessionCookie = None, csrf: CsrfHeader = None) -> IncomingDetail:
+    """Associate a sender by adding them to a customer the employee owns."""
+    with database().begin() as connection:
+        actor = mail_employee(connection, session, csrf, write=True)
+        message = detail(connection, actor.id, message_id)
+        customer = owned_customer(connection, fields.customer_id, actor, lock=True)
+        contact = sender_contact(message)
+        lock_contact_address(connection, contact.email)
+        message = detail(connection, actor.id, message_id)
+        if any(existing.email.lower() == contact.email.lower() for existing in customer.contacts):
+            return detail(connection, actor.id, message_id)
+        if message.customers:
+            raise HTTPException(409, "Sender already matches an owned customer")
+        if len(customer.contacts) >= 30:
+            raise HTTPException(409, "Customer contact list is full")
+        updated = CustomerFields(company=customer.company, market=customer.market,
+                                 contacts=(*customer.contacts, contact))
+        store_contacts(connection, customer.id, updated)
+        connection.execute(text("UPDATE customers SET version=version+1 WHERE id=:id"), {"id": customer.id})
+        return detail(connection, actor.id, message_id)
+
+
 @router.post("/{message_id}/customer", status_code=201)
 def create_from_inbox(
     message_id: UUID,
@@ -184,16 +225,10 @@ def create_from_inbox(
     with database().begin() as connection:
         actor = mail_employee(connection, session, csrf, write=True)
         message = detail(connection, actor.id, message_id)
-        if message.customers:
+        contact = sender_contact(message)
+        lock_contact_address(connection, contact.email)
+        if detail(connection, actor.id, message_id).customers:
             raise HTTPException(409, "Sender already matches an owned customer")
-        try:
-            contact = Contact(
-                name=(message.sender_name or message.sender)[:150], email=message.sender
-            )
-        except ValidationError:
-            raise HTTPException(422, "Sender address is invalid") from None
-        if not contact.email:
-            raise HTTPException(422, "Sender address is required")
         return insert_customer(
             connection,
             actor,

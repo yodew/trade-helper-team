@@ -24,7 +24,10 @@ DeliveryStatus = Literal[
 ]
 
 
-class MailboxFields(BaseModel):
+MailSignature = Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)]
+
+
+class MailboxConnection(BaseModel):
     """Connection fields that can safely be displayed to the owner."""
 
     model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
@@ -39,9 +42,14 @@ class MailboxFields(BaseModel):
     imap_host: Host
 
 
-class MailboxUpdate(MailboxFields):
+class MailboxFields(MailboxConnection):
+    signature: MailSignature = ""
+
+
+class MailboxUpdate(MailboxConnection):
     """Connection settings and an optional replacement password."""
 
+    signature: MailSignature | None = None
     password: Annotated[str, StringConstraints(min_length=1, max_length=512)] | None = (
         None
     )

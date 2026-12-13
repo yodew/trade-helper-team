@@ -297,7 +297,7 @@ export function Customers({ admin, due = false }: { readonly admin: boolean; rea
       ]} />
     <div className="pager"><Button disabled={!page} onClick={() => setPage(page - 1)}>上一页</Button>
       <Button disabled={(customers.data?.length ?? 0) < 25} onClick={() => setPage(page + 1)}>下一页</Button></div>
-    <Modal title={active?.company} open={active !== null && !editor} footer={null} onCancel={() => setActive(null)} width={680}>
+    <Modal className="workspace-detail" title={active?.company} open={active !== null && !editor} footer={null} onCancel={() => setActive(null)} width={680}>
       {active && <Tabs activeKey={detailTab} onChange={setDetailTab} items={[
         {key:'profile',label:'资料',children:<><Space wrap><span>{active.market}</span><Tag>{stages[active.stage]}</Tag>
         {!admin && <Button onClick={() => open(active)}>编辑客户</Button>}</Space>

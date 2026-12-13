@@ -35,7 +35,7 @@ def mailbox(session: SessionCookie = None) -> MailboxFields | None:
         fields = (
             connection.execute(
                 text(
-                    "SELECT address,display_name,username,smtp_host,smtp_port,imap_host FROM mailboxes WHERE account_id=:id"
+                    "SELECT address,display_name,username,smtp_host,smtp_port,imap_host,signature FROM mailboxes WHERE account_id=:id"
                 ),
                 {"id": actor.id},
             )
@@ -75,19 +75,28 @@ def update_mailbox(
             if fields.password is not None
             else old["encrypted_password"]
         )
-        connection.execute(
+        saved = connection.execute(
             text("""
-                INSERT INTO mailboxes(account_id,address,display_name,username,encrypted_password,smtp_host,smtp_port,imap_host)
-                VALUES(:id,:address,:display_name,:username,:encrypted,:smtp_host,:smtp_port,:imap_host)
+                INSERT INTO mailboxes(account_id,address,display_name,username,encrypted_password,smtp_host,smtp_port,imap_host,signature)
+                VALUES(:id,:address,:display_name,:username,:encrypted,:smtp_host,:smtp_port,:imap_host,COALESCE(:signature,''))
+
                 ON CONFLICT(account_id) DO UPDATE SET address=EXCLUDED.address,display_name=EXCLUDED.display_name,
                     username=EXCLUDED.username,encrypted_password=EXCLUDED.encrypted_password,
                     smtp_host=EXCLUDED.smtp_host,smtp_port=EXCLUDED.smtp_port,imap_host=EXCLUDED.imap_host,
-                    version=mailboxes.version+1
+                    signature=COALESCE(:signature,mailboxes.signature),
+                    version=CASE WHEN
+                        (mailboxes.address,mailboxes.display_name,mailboxes.username,mailboxes.encrypted_password,
+                         mailboxes.smtp_host,mailboxes.smtp_port,mailboxes.imap_host)
+                        IS DISTINCT FROM
+                        (EXCLUDED.address,EXCLUDED.display_name,EXCLUDED.username,EXCLUDED.encrypted_password,
+                         EXCLUDED.smtp_host,EXCLUDED.smtp_port,EXCLUDED.imap_host)
+                    THEN mailboxes.version+1 ELSE mailboxes.version END
+                RETURNING address,display_name,username,smtp_host,smtp_port,imap_host,signature
             """),
             fields.model_dump(exclude={"password"})
             | {"id": actor.id, "encrypted": encrypted},
-        )
-    return MailboxFields.model_validate(fields.model_dump(exclude={"password"}))
+        ).mappings().one()
+    return MailboxFields.model_validate(saved)
 
 
 @router.post("/mailbox/check/{protocol}")

@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { api, errorText, status } from './api';
 
 const previewSchema = z.object({ id: z.uuid(), rows: z.array(z.object({
-  row: z.number(), status: z.enum(['ready', 'invalid', 'duplicate']),
+  row: z.number(), status: z.enum(['ready', 'invalid', 'duplicate']), possible_duplicate: z.boolean(),
   data: z.object({ company: z.string(), market: z.string(), tags: z.array(z.string()) }).nullable(),
 })) });
 const resultSchema = z.array(z.object({ row: z.number(), status: z.enum(['created', 'skipped', 'duplicate']) }));
@@ -93,7 +93,7 @@ export function CustomerImport({ close, refresh }: { readonly close: () => void;
         { title: '公司', render: (_, row) => row.data?.company ?? '—' },
         { title: '市场', render: (_, row) => row.data?.market ?? '—' },
         { title: '标签', render: (_, row) => row.data?.tags.join('、') || '—' },
-        { title: confirm.data ? '导入结果' : '预览状态', render: (_, row) => labels[results.get(row.row) ?? row.status] },
+        { title: confirm.data ? '导入结果' : '预览状态', render: (_, row) => labels[results.get(row.row) ?? row.status] + (row.possible_duplicate && !results.has(row.row) ? ' · 疑似重复，请核对' : '') },
       ]} />}
   </Modal>;
 }

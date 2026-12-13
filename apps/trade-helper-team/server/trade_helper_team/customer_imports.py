@@ -20,7 +20,7 @@ from .customer_sheets import (
     read_sheet,
     safe_cell,
 )
-from .customers import TAG_FILTER, canonical, customer_values, insert_customer
+from .customers import TAG_FILTER, canonical, customer_values, duplicate_suggestions, insert_customer
 from .database import database
 
 router = APIRouter(prefix="/api/v1/customer-files")
@@ -49,6 +49,7 @@ class PreviewRow(BaseModel):
 
     row: int
     data: CustomerFields | None = None
+    possible_duplicate: bool = False
     status: Literal["ready", "invalid", "duplicate"]
 
 
@@ -190,6 +191,10 @@ def persist_preview(
                     row=row_number,
                     data=customer,
                     status="duplicate" if duplicate else "ready",
+                    possible_duplicate=not duplicate and bool(duplicate_suggestions(
+                        connection, actor, customer.company, customer.market,
+                        customer.contacts[0].email if customer.contacts else "",
+                    )),
                 )
             )
         response = Preview(id=preview_id, rows=tuple(results))

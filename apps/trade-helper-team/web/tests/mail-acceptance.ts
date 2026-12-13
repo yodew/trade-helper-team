@@ -36,7 +36,7 @@ export async function verifyMailWorkflow(page: Page, headers: Record<string,stri
   await page.getByLabel('正文',{exact:true}).fill('Hello');
   await page.getByRole('button',{name:'逐封预览'}).click();
   const preview=page.getByRole('dialog',{name:'确认投递'});
-  await expect(preview.locator('details')).toHaveCount(53);
+  await expect(preview.getByRole('list',{name:'预览收件人'}).getByRole('listitem')).toHaveCount(53);
   const confirming=page.waitForResponse(r=>r.url().endsWith('/confirm') && r.request().method()==='POST');
   await preview.getByRole('button',{name:'确认发送'}).click();
   const batch=await (await confirming).json();

@@ -24,6 +24,8 @@ from trade_helper_team.inbox_reader import parse_message
 from trade_helper_team.inbox_sync import IncomingMailbox, record
 from trade_helper_team.legacy_import import Mapping, execute
 from trade_helper_team.mail_crypto import open_password
+from trade_helper_team.capacity import sample
+from trade_helper_team.operations import heartbeat
 from trade_helper_team.mail_worker import Result, build_message, claim, finish_delivery
 from trade_helper_team.main import app
 from trade_helper_team.queue_control import apply
@@ -170,6 +172,17 @@ def test_initialization_and_employee_session_lifecycle(
             verify_lead_retry(admin, colleague)
             verify_lead_review(admin, employee, colleague)
             verify_mail_queue(admin, employee, colleague, worker | {"password": password})
+            assert admin.get("/api/v1/health/ready?workers=true").status_code == 503
+            with database().begin() as connection:
+                for name in ("smtp", "imap", "assistant"):
+                    heartbeat(connection, name)
+                sample(connection)
+            assert admin.get("/api/v1/health/ready?workers=true").status_code == 200
+            assert admin.get("/api/v1/health/ready?workers=true&since=4102444800").status_code == 503
+            stats = admin.get("/api/v1/system").json()
+            assert stats["volume_online"] and stats["host_booted_at"]
+            assert stats["last_ai_check_status"] == "succeeded"
+            assert stats["history"][0]["temporary_bytes"] == 0
             verify_legacy_import(tmp_path)
 
 
@@ -314,6 +327,7 @@ def verify_mail_queue(
         "smtp_host": "smtp.example.com",
         "smtp_port": 587,
         "imap_host": "imap.example.com",
+        "signature": "Regards,\nSamples Team",
     }
     configured = employee.put(
         "/api/v1/mail/mailbox", json=settings, headers=employee_csrf
@@ -456,6 +470,7 @@ def verify_mail_queue(
     assert response.status_code == 201, response.text
     batch = response.json()
     assert batch["deliveries"][0]["subject"] == "Samples for Sample Buyer"
+    assert batch["deliveries"][0]["body"] == "Hello Buyer\n\nRegards,\nSamples Team"
     with database().begin() as connection:
         assert claim(connection) is None
     url = f"/api/v1/mail/previews/{batch['id']}/confirm"
@@ -467,6 +482,9 @@ def verify_mail_queue(
         employee.post(url, headers=employee_csrf).json()["deliveries"][0]["status"]
         == "queued"
     )
+    new_signature = {key: value for key, value in settings.items() if key not in ("signature", "password")}
+    assert employee.put("/api/v1/mail/mailbox", headers=employee_csrf, json=new_signature | {"signature": "New signature"}).status_code == 200
+    assert employee.put("/api/v1/mail/mailbox", headers=employee_csrf, json=new_signature).json()["signature"] == "New signature"
     assert colleague.get(f"/api/v1/mail/batches/{batch['id']}").status_code == 404
     assert employee.get("/api/v1/mail/batches").json()[0]["recipients"] == ["buyer@example.com"]
     with database().begin() as connection:
@@ -479,7 +497,7 @@ def verify_mail_queue(
         message = build_message(job)
         assert message["To"] == "buyer@example.com"
         assert str(message["Message-ID"]).startswith(f"<{job.id}@")
-        assert message.get_content().strip() == "Hello Buyer"
+        assert message.get_content().strip() == "Hello Buyer\n\nRegards,\nSamples Team"
     with database().begin() as connection:
         assert claim(connection) is None
         finish_delivery(connection, job.id, Result("sent"))
@@ -626,6 +644,27 @@ def verify_mail_queue(
     assert [(item["status"],item["reason"]) for item in checked] == [
         ("cancelled","contact_stopped"), ("sent",None),
     ]
+
+    profile = employee.put("/api/v1/auth/me", headers=employee_csrf, json={"display_name": "Sample seller"})
+    assert profile.json()["display_name"] == "Sample seller"
+    assert employee.get("/api/v1/auth/me").json()["display_name"] == "Sample seller"
+    record(mailbox, 100, 3, parse_message(
+        b"From: New Buyer <new-buyer@example.com>\r\nSubject: From another address\r\n\r\nHello"
+    ))
+    new_message = next(item for item in employee.get("/api/v1/mail/inbox").json() if item["sender"] == "new-buyer@example.com")
+    link_path = f"/api/v1/mail/inbox/{new_message['id']}/customer"
+    other_csrf = {"X-CSRF-Token": colleague.cookies["__Host-team-csrf"]}
+    assert colleague.put(link_path, headers=other_csrf, json={"customer_id": other["id"]}).status_code == 404
+    for _ in range(2):
+        linked = employee.put(link_path, headers=employee_csrf, json={"customer_id": other["id"]})
+        assert linked.json()["customers"] == [other["id"]]
+    path = f"/api/v1/customers/{other['id']}"
+    assert [c["email"] for c in employee.get(path).json()["contacts"]] == ["other@example.com", "new-buyer@example.com"]
+    assert new_message["id"] in {item["id"] for item in employee.get(f"{path}/mail").json()}
+    lines = b"Company,Market,Email\nStill-Interested,US,other@example.com"
+    import_response = employee.post("/api/v1/customer-files/preview", headers=employee_csrf,
+        params={"filename": "import.csv", "mapping": '{"company":0,"market":1,"email":2}'}, content=lines)
+    assert import_response.status_code == 201 and import_response.json()["rows"][0]["possible_duplicate"]
 
 
 def verify_legacy_import(tmp_path: Path) -> None:

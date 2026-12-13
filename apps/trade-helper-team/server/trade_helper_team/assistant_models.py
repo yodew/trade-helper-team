@@ -149,6 +149,7 @@ class Candidate(BaseModel):
     details: CandidateDetails
     status: Literal["unreviewed", "recorded", "exists", "failed"]
     customer_id: UUID | None
+    similar_companies: tuple[str, ...] = ()
 
 
 class CandidatePage(BaseModel):

@@ -105,6 +105,13 @@ test('administrator and employee use the resource workspace with isolated access
   await receiver.getByRole('button', { name: '登录', exact: true }).click();
   await expect(receiver.getByRole('heading', { name: '今日跟进', exact: true })).toBeVisible();
   await expect(receiver.getByRole('button', { name: '新增客户' })).toHaveCount(0);
+  await employee.getByRole('link', { name: '个人设置' }).click();
+  await employee.getByLabel('显示名称').fill('验收显示名');
+  await employee.getByRole('button', { name: '保存个人资料' }).click();
+  await expect(employee.getByRole('link', { name: '个人设置' })).toHaveText('验收显示名');
+  await employee.getByLabel('显示名称').fill('测试员工');
+  await employee.getByRole('button', { name: '保存个人资料' }).click();
+  await expect(employee.getByRole('link', { name: '个人设置' })).toHaveText('测试员工');
   await employee.getByRole('link', { name: '客户', exact: true }).click();
   await employee.getByRole('button', { name: '新增客户' }).click();
   const customerForm = employee.getByRole('dialog', { name: '新增客户' });
@@ -257,6 +264,7 @@ test('administrator and employee use the resource workspace with isolated access
   await receiver.getByLabel('邮箱授权码').fill('test-only-password');
   await receiver.getByLabel('SMTP 主机').fill('smtp.example.com');
   await receiver.getByLabel('IMAP 主机').fill('imap.example.com');
+  await receiver.getByLabel('邮件签名').fill('Trade Helper 样品组');
   await receiver.getByRole('button', { name: '保存邮箱设置' }).click();
   await expect(receiver.getByText('邮箱设置已保存')).toBeVisible();
   await receiver.route('**/api/v1/mail/mailbox/check/imap', route => route.fulfill({json:{ok:false,stage:'authentication'}}));
@@ -311,6 +319,8 @@ test('administrator and employee use the resource workspace with isolated access
   const preview = receiver.getByRole('dialog', { name: '确认投递' });
   await preview.getByText('buyer@example.com', { exact: true }).click();
   await expect(preview.getByText('样品报价 · 华海样品')).toBeVisible();
+  await expect(preview.getByText(/Trade Helper 样品组/)).toBeVisible();
+  await receiver.screenshot({ path: evidence.outputPath('mail-preview-signature.png'), animations: 'disabled' });
   await expect(preview.getByText(/public.png/)).toBeVisible();
   await expect(preview.getByText(/private.png/)).toBeVisible();
   await preview.getByRole('button', { name: '确认发送' }).click();

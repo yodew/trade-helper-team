@@ -13,7 +13,7 @@ import { useRefreshResources } from './resource-catalog';
 import { ATTACHMENT_LIMIT, ResourceAttachments } from './resource-attachments';
 
 const mailboxSchema = z.object({ address: z.string(), display_name: z.string(), username: z.string(),
-  smtp_host: z.string(), smtp_port: z.union([z.literal(465), z.literal(587)]), imap_host: z.string() });
+  smtp_host: z.string(), smtp_port: z.union([z.literal(465), z.literal(587)]), imap_host: z.string(), signature: z.string() });
 type MailboxFields = z.infer<typeof mailboxSchema> & { readonly password?: string };
 const recipientSchema = z.object({ customer_id: z.uuid(), email: z.string() });
 const compositionSchema = z.object({ recipients: z.array(recipientSchema), subject: z.string(), body: z.string(),
@@ -79,28 +79,56 @@ function MailboxSettings() {
         { value: 587, label: '587 · STARTTLS' }, { value: 465, label: '465 · TLS' },
       ]} /></Form.Item>
       <Form.Item label="IMAP 主机" name="imap_host" rules={[{ required: true }]}><Input placeholder="imap.example.com" /></Form.Item>
+      <Form.Item label="邮件签名" name="signature" extra="纯文本签名会追加到发件预览和实际发送的邮件末尾。">
+        <Input.TextArea rows={3} maxLength={2000} placeholder="姓名、公司和联系方式" />
+      </Form.Item>
       <Button htmlType="submit" type="primary" loading={save.isPending}>保存邮箱设置</Button>
     </Form>
     {settings.data && <MailboxControls key={settings.dataUpdatedAt} />}
   </section>;
 }
 
-function BatchDetails({ batch, actions }: { readonly batch: Batch;
-  readonly actions?: (mail: Batch['deliveries'][number]) => React.ReactNode }) {
+type Delivery = Batch['deliveries'][number];
+type DeliveryAction = (mail: Delivery) => React.ReactNode;
+
+function deliveryStatus(mail: Delivery) {
+  return mail.reason === 'contact_stopped' ? '停发跳过' : status[mail.status];
+}
+
+function DeliveryDetails({mail, actions}: {readonly mail: Delivery; readonly actions?: DeliveryAction | undefined}) {
+  return <>
+    <p><strong>{mail.subject}</strong></p><p className="mail-body">{mail.body}</p>
+    {mail.attachments.length > 0 && <ul>{mail.attachments.map(item => <li key={item.id}>{item.name}</li>)}</ul>}
+    {mail.reason && deliveryNotices[mail.reason] && <p>{deliveryNotices[mail.reason]}</p>}
+    {mail.status === 'uncertain' && <Alert type="warning" message="投递结果待核实，请先核对邮箱服务商记录。" />}
+    {mail.reconciliation && <p>{mail.reconciliation.actor} · {new Date(mail.reconciliation.created_at).toLocaleString('zh-CN')} ·
+      {mail.reconciliation.accepted ? ' 已确认发送' : ' 已确认未发送'} · {mail.reconciliation.evidence}</p>}
+    {actions?.(mail)}
+  </>;
+}
+
+function BatchDetails({ batch, actions, timing }: {
+  readonly batch: Batch; readonly actions?: DeliveryAction; readonly timing?: 'now' | 'scheduled';
+}) {
+  const [selected, setSelected] = useState<string>();
+  const selectedMail = batch.deliveries.find(item => item.id === selected);
   return <>
     <p>{batch.confirmed_at ? `共 ${batch.deliveries.length} 封邮件` :
       `可发送 ${batch.deliveries.filter(item => item.status === 'preview').length} 封 · 排除 ${batch.deliveries.filter(item => item.status === 'cancelled').length} 封`}</p>
     <p>发件人 {batch.sender_name} &lt;{batch.sender}&gt;</p>
-    <p>发送时间 {dateTime(batch.scheduled_at, batch.time_zone)}（{batch.time_zone}）</p>
-    {batch.deliveries.map((mail) => <details key={mail.id} className="mail-preview">
-      <summary><strong>{mail.recipient}</strong> <Tag>{mail.reason === 'contact_stopped' ? '停发跳过' : status[mail.status]}</Tag></summary>
-      <p><strong>{mail.subject}</strong></p><p className="mail-body">{mail.body}</p>
-      {mail.attachments.length > 0 && <ul>{mail.attachments.map((item) => <li key={item.id}>{item.name}</li>)}</ul>}
-      {mail.reason && deliveryNotices[mail.reason] && <p>{deliveryNotices[mail.reason]}</p>}
-      {mail.status === 'uncertain' && <Alert type="warning" message="投递结果待核实，请先核对邮箱服务商记录。" />}
-      {mail.reconciliation && <p>{mail.reconciliation.actor} · {new Date(mail.reconciliation.created_at).toLocaleString('zh-CN')} ·
-        {mail.reconciliation.accepted ? ' 已确认发送' : ' 已确认未发送'} · {mail.reconciliation.evidence}</p>}
-      {actions?.(mail)}
+    <p>{timing === 'now' ? '立即发送' : '发送时间'} {dateTime(batch.scheduled_at, batch.time_zone)}（{batch.time_zone}）</p>
+    {!batch.confirmed_at && !actions ? <div className="batch-preview">
+      <ul className="batch-preview-recipients" aria-label="预览收件人">{batch.deliveries.map(mail => <li key={mail.id}>
+        <Button block type={selected === mail.id ? 'primary' : 'text'} aria-pressed={selected === mail.id}
+          onClick={() => setSelected(mail.id)}>{mail.recipient}</Button>
+        <Tag>{deliveryStatus(mail)}</Tag>
+      </li>)}</ul>
+      <section className="batch-preview-message" aria-label="邮件预览">
+        {selectedMail ? <DeliveryDetails mail={selectedMail} /> : <p>选择收件人查看该封邮件。</p>}
+      </section>
+    </div> : batch.deliveries.map(mail => <details key={mail.id} className="mail-preview">
+      <summary><strong>{mail.recipient}</strong> <Tag>{deliveryStatus(mail)}</Tag></summary>
+      <DeliveryDetails mail={mail} actions={actions} />
     </details>)}
   </>;
 }
@@ -265,12 +293,12 @@ function Composer({ opened, reply, recipient }: { readonly opened: Draft | null;
       <Input.TextArea aria-label="写作要求" value={instructions} onChange={(event) => setInstructions(event.target.value)}
         placeholder="写作要求和样品说明" maxLength={4000} rows={4} />
     </Modal>
-    <Modal title={batch?.confirmed_at ? '邮件已入队' : '确认投递'} open={batch !== null} width={700}
+    <Modal title={batch?.confirmed_at ? '邮件已入队' : '确认投递'} open={batch !== null} width={920}
       onCancel={() => { confirm.reset(); setBatch(null); }} okText={batch?.confirmed_at ? '完成' : '确认发送'}
       onOk={() => { if (batch?.confirmed_at) setBatch(null); else if (batch) confirm.mutate(batch.id); }}
       confirmLoading={confirm.isPending} okButtonProps={{disabled: !!batch && !batch.confirmed_at && !batch.deliveries.some(item => item.status === 'preview')}}>
       {confirm.isError && <Alert type="error" message={httpStatus(confirm.error,409) ? '预览或可发送地址已变化，请重新预览。' : errorText(confirm.error)} />}
-      {batch && <BatchDetails batch={batch} />}
+      {batch && <BatchDetails key={batch.id} batch={batch} timing={form.getFieldValue('scheduled') ? 'scheduled' : 'now'} />}
     </Modal>
   </section>;
 }
@@ -379,7 +407,7 @@ function Outbox({initialBatch}: {initialBatch: string | null}) {
       <Input.TextArea aria-label="核实依据" placeholder="填写服务商记录编号或核实依据" value={evidence} maxLength={1000}
         onChange={e => setEvidence(e.target.value)} />
     </Modal>
-    <Modal title="投递详情" open={active !== null} onCancel={() => setActive(null)} width={700}
+    <Modal className="workspace-detail" title="投递详情" open={active !== null} onCancel={() => setActive(null)} width={700}
       footer={<Space><Button onClick={() => setActive(null)}>关闭</Button>
         <Button danger loading={cancel.isPending} disabled={!detail.data?.deliveries.some((mail) => mail.status === 'queued' || mail.status === 'frozen')}
           onClick={() => { if (active) cancel.mutate(active); }}>取消本批未发送邮件</Button></Space>}>

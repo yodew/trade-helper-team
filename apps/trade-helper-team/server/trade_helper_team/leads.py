@@ -12,7 +12,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from .accounts import CsrfHeader, SessionCookie, current_account, require_admin
 from .assistant_models import Candidate, CandidateDetails, CandidatePage
 from .customer_models import Contact, CustomerFields
-from .customers import insert_customer_record
+from .customers import duplicate_suggestions, insert_customer_record
 from .database import database
 
 router = APIRouter(prefix="/api/v1/assistant/leads")
@@ -46,10 +46,17 @@ def candidates(
             """),
             {"id": job_id, "limit": limit + 1, "offset": offset},
         ).mappings().all()
-        return CandidatePage(
-            items=tuple(Candidate.model_validate(row) for row in rows[:limit]),
-            has_more=len(rows) > limit,
-        )
+        items: list[Candidate] = []
+        for row in rows[:limit]:
+            candidate = Candidate.model_validate(row)
+            if candidate.status in ("unreviewed", "failed"):
+                details = candidate.details
+                matches = duplicate_suggestions(connection, actor, details.company, details.market, details.email)
+                candidate = candidate.model_copy(update={
+                    "similar_companies": tuple(match["company"] for match in matches if match["company"]),
+                })
+            items.append(candidate)
+        return CandidatePage(items=tuple(items), has_more=len(rows) > limit)
 
 
 @router.post("/candidates/{candidate_id}/review")

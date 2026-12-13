@@ -119,7 +119,7 @@ def create_preview(
         mailbox = (
             connection.execute(
                 text(
-                    "SELECT address,display_name,version FROM mailboxes WHERE account_id=:id"
+                    "SELECT address,display_name,version,signature FROM mailboxes WHERE account_id=:id"
                 ),
                 {"id": actor.id},
             )
@@ -227,6 +227,8 @@ def create_preview(
             body = fields.body.replace("{{company}}", contact["company"]).replace(
                 "{{contact}}", contact["name"]
             )
+            if mailbox["signature"]:
+                body = f"{body}\n\n{mailbox['signature']}"
             if (
                 len(subject) > 255
                 or "\r" in subject

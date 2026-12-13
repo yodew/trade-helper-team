@@ -51,6 +51,26 @@ def canonical(value: str) -> str:
     return " ".join(unicodedata.normalize("NFKC", value).casefold().split())
 
 
+def duplicate_suggestions(connection: Connection, actor: Account, company: str,
+                          market: str, email: str) -> list[dict[str, str | None]]:
+    """Suggest same-address and punctuation variants without disclosing private clients."""
+    rows = connection.execute(text("""
+        SELECT CASE WHEN :admin OR c.owner_id=:actor THEN c.company END AS company
+        FROM customers c
+        WHERE (:email<>'' AND EXISTS (
+                SELECT 1 FROM customer_contacts p WHERE p.customer_id=c.id AND lower(p.email)=lower(:email)
+            )) OR (
+                c.market_key=:market AND c.company_key<>:company AND
+                regexp_replace(c.company_key,'[[:space:][:punct:]]','','g') =
+                regexp_replace(:company,'[[:space:][:punct:]]','','g')
+            )
+        ORDER BY (CASE WHEN :admin OR c.owner_id=:actor THEN 0 ELSE 1 END),c.id
+        LIMIT 3
+    """), {"email": email, "company": canonical(company), "market": canonical(market),
+           "admin": actor.role == "admin", "actor": actor.id}).mappings()
+    return [{"company": row["company"]} for row in rows]
+
+
 def customer_values(fields: CustomerFields) -> dict[str, str | datetime | None]:
     """Bind editable columns and their normalization keys."""
     company_key, market_key = canonical(fields.company), canonical(fields.market)

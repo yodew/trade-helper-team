@@ -41,6 +41,7 @@ export function errorText(error: unknown): string {
   if (status(error, 409)) return '登录名已存在';
   if (status(error, 413)) return '文件超过 20 MiB';
   if (status(error, 415)) return '请选择 PNG、JPEG 或 PDF 文件';
+  if (status(error, 507)) return '数据卷空间不足，请联系超管。';
   if (status(error, 422)) return '请检查输入格式';
   return '请求失败，请检查连接后重试';
 }

@@ -71,6 +71,7 @@ class StorageUsage(BaseModel):
     public_bytes: int
     private_bytes: int
     incoming_attachment_bytes: int
+    outgoing_attachment_bytes: int
 
 
 class EmployeeUsage(BaseModel):
@@ -83,6 +84,7 @@ class EmployeeUsage(BaseModel):
     is_active: bool
     resource_count: int
     bytes_used: int
+    weekly_growth_bytes: int | None
 
 
 class BackupStatus(BaseModel):
@@ -102,7 +104,16 @@ class SystemStatus(BaseModel):
 
     volume_total: int
     volume_free: int
+    volume_online: bool
+    disk_warning_percent: int
+    disk_critical_percent: int
     memory_percent: float
+    swap_used_bytes: int
+    host_booted_at: datetime
+    sustained_memory_pressure: bool
+    last_inbox_success_at: datetime | None
+    last_ai_check_at: datetime | None
+    last_ai_check_status: str | None
     cpu_percent: float
     delivery_paused: bool
     queued_deliveries: int
@@ -122,12 +133,16 @@ class SystemStatus(BaseModel):
 
 
 @router.get("/health/ready")
-def readiness() -> Readiness:
+def readiness(workers: bool = False, since: int = 0) -> Readiness:
     """Return unavailable until the database is on the release's schema."""
     try:
         with database().connect() as connection:
             if schema_ready(connection):
-                return Readiness()
+                if not workers or connection.execute(text("""
+                    SELECT count(*)=3 FROM worker_health WHERE name IN ('smtp','imap','assistant')
+                      AND last_seen>now()-interval '2 minutes' AND last_seen>=to_timestamp(:since)
+                """), {"since": since}).scalar_one():
+                    return Readiness()
     except (KeyError, SQLAlchemyError):
         pass
     raise HTTPException(503, "Database or schema not ready")
@@ -165,7 +180,13 @@ def system_status(session: SessionCookie = None) -> SystemStatus:
                 (SELECT coalesce(sum(size_bytes),0) FROM resources WHERE visibility='private') AS private_bytes,
                 (SELECT coalesce(sum((part.value->>'size_bytes')::bigint),0)
                     FROM inbox_messages AS m CROSS JOIN LATERAL jsonb_array_elements(m.attachments) AS part(value))
-                    AS incoming_attachment_bytes
+                    AS incoming_attachment_bytes,
+                (SELECT COALESCE(sum(size_bytes),0) FROM (
+                    SELECT DISTINCT part.value->>'id' AS resource_id,(part.value->>'size_bytes')::bigint AS size_bytes
+                    FROM mail_deliveries d JOIN mail_batches b ON b.id=d.batch_id
+                    CROSS JOIN LATERAL jsonb_array_elements(d.attachments) AS part(value)
+                    WHERE b.confirmed_at IS NOT NULL
+                ) attachments) AS outgoing_attachment_bytes
         """)
             )
             .mappings()
@@ -175,7 +196,9 @@ def system_status(session: SessionCookie = None) -> SystemStatus:
             connection.execute(
                 text("""
             SELECT a.id::text AS id,a.display_name,a.is_active,count(r.id) AS resource_count,
-                coalesce(sum(r.size_bytes),0) AS bytes_used
+                coalesce(sum(r.size_bytes),0) AS bytes_used,
+                coalesce(sum(r.size_bytes),0)-(SELECT size_bytes FROM employee_resource_daily h
+                    WHERE h.account_id=a.id AND h.day=(now() AT TIME ZONE 'UTC')::date-7) AS weekly_growth_bytes
             FROM accounts AS a LEFT JOIN resources AS r ON r.owner_id=a.id
             WHERE a.role='employee' GROUP BY a.id ORDER BY bytes_used DESC,a.login_name LIMIT 100
         """)
@@ -202,9 +225,16 @@ def system_status(session: SessionCookie = None) -> SystemStatus:
         queue = (
             connection.execute(
                 text("""
-            SELECT (SELECT count(*) FROM inbox_sync WHERE reason='imap_unavailable') AS mailbox_failures,
+            SELECT (SELECT COALESCE(memory_pressure_since<=now()-interval '5 minutes'
+                    AND memory_sample_at>now()-interval '2 minutes',false) FROM operations_control WHERE id=1)
+                        AS sustained_memory_pressure,
+                (SELECT count(*) FROM inbox_sync WHERE reason='imap_unavailable') AS mailbox_failures,
                 (SELECT count(*) FROM inbox_sync s JOIN accounts a ON a.id=s.account_id
                     WHERE a.is_active AND s.consecutive_failures>=3) AS repeated_mailbox_failures,
+                (SELECT max(last_success) FROM inbox_sync) AS last_inbox_success_at,
+                (SELECT max(created_at) FROM assistant_jobs WHERE kind='connection_check') AS last_ai_check_at,
+                (SELECT status FROM assistant_jobs WHERE kind='connection_check'
+                    ORDER BY created_at DESC,id DESC LIMIT 1) AS last_ai_check_status,
                 (SELECT max(completed_at) FROM backup_events WHERE action='created') AS latest_verified_backup_at,
                 (SELECT min(b.scheduled_at) FROM mail_batches AS b JOIN mail_deliveries AS d ON d.batch_id=b.id
                     WHERE d.status='queued' AND b.scheduled_at<=now()) AS oldest_queued_at
@@ -229,13 +259,25 @@ def system_status(session: SessionCookie = None) -> SystemStatus:
                 total_bytes=measurement.backup_bytes,
                 free_bytes=measurement.backup_free or 0,
             )
+    try:
+        warning = int(os.environ.get("TRADE_HELPER_DISK_WARNING_PERCENT", "20"))
+        critical = int(os.environ.get("TRADE_HELPER_DISK_CRITICAL_PERCENT", "10"))
+    except ValueError:
+        warning, critical = 20, 10
+    if not 0 < critical < warning < 100:
+        warning, critical = 20, 10
     return SystemStatus.model_validate(
         dict(counts)
         | dict(queue)
         | {
             "volume_total": disk.total_bytes,
             "volume_free": disk.free_bytes,
+            "volume_online": disk.online,
+            "disk_warning_percent": warning,
+            "disk_critical_percent": critical,
             "memory_percent": psutil.virtual_memory().percent,
+            "swap_used_bytes": psutil.swap_memory().used,
+            "host_booted_at": datetime.fromtimestamp(psutil.boot_time(), UTC),
             "cpu_percent": psutil.cpu_percent(interval=0.1),
             "assistant_runtime_configured": configured_endpoint() is not None,
             "workers": workers,

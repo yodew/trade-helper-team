@@ -76,6 +76,12 @@ class Account(BaseModel):
     is_active: bool
 
 
+class ProfileUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    display_name: DisplayName
+
+
 class EmployeeStatus(BaseModel):
     """Requested access state for an employee."""
 
@@ -240,6 +246,22 @@ def me(session: SessionCookie = None) -> Account:
     """Return the account owning the current session."""
     with database().connect() as connection:
         return current_account(connection, session)
+
+
+@router.put("/auth/me")
+def update_profile(fields: ProfileUpdate, session: SessionCookie = None,
+                   csrf: CsrfHeader = None) -> Account:
+    """Allow a signed-in employee to update their own display name."""
+    with database().begin() as connection:
+        actor = current_account(connection, session, csrf, write=True)
+        if actor.role != "employee":
+            raise HTTPException(403, "Employee required")
+        row = connection.execute(text("""
+            UPDATE accounts SET display_name=:name WHERE id=:actor
+            RETURNING id,login_name,display_name,role,is_active
+        """), {"name": fields.display_name, "actor": actor.id}).mappings().one()
+        audit(connection, actor.id, actor.id, "edit_profile")
+        return Account.model_validate(row)
 
 
 @router.post("/auth/logout", status_code=204)

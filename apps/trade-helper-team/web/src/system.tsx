@@ -6,23 +6,29 @@ import { api, errorText } from './api';
 
 const worker = z.object({ name: z.string(), last_seen: z.string() });
 const history = z.object({
+  temporary_bytes: z.number().nullable(), log_bytes: z.number().nullable(), snapshot_bytes: z.number().nullable(),
   day: z.string(), data_bytes: z.number(), data_free: z.number(),
   backup_bytes: z.number().nullable(), backup_free: z.number().nullable(), sampled_at: z.string(),
 });
 const employee = z.object({
-  id: z.uuid(), display_name: z.string(), is_active: z.boolean(), resource_count: z.number(), bytes_used: z.number(),
+  id: z.uuid(), display_name: z.string(), is_active: z.boolean(), resource_count: z.number(), bytes_used: z.number(), weekly_growth_bytes: z.number().nullable(),
 });
 const schema = z.object({
+  sustained_memory_pressure: z.boolean(),
+  volume_online: z.boolean(), disk_warning_percent: z.number(), disk_critical_percent: z.number(),
+  swap_used_bytes: z.number(), host_booted_at: z.string(), last_inbox_success_at: z.string().nullable(),
+  last_ai_check_at: z.string().nullable(), last_ai_check_status: z.string().nullable(),
   volume_total: z.number(), volume_free: z.number(), memory_percent: z.number(), cpu_percent: z.number(),
   delivery_paused: z.boolean(), queued_deliveries: z.number(), uncertain_deliveries: z.number(),
   assistant_queued: z.number(), assistant_runtime_configured: z.boolean(), workers: z.array(worker),
   backup_volume: z.object({ online: z.boolean(), total_bytes: z.number(), free_bytes: z.number() }),
   history: z.array(history), employee_usage: z.array(employee),
-  storage: z.object({ database_bytes: z.number(), public_bytes: z.number(), private_bytes: z.number(), incoming_attachment_bytes: z.number() }),
+  storage: z.object({ database_bytes: z.number(), public_bytes: z.number(), private_bytes: z.number(), incoming_attachment_bytes: z.number(), outgoing_attachment_bytes: z.number() }),
   latest_backup: z.object({ snapshot: z.string(), action: z.string(), completed_at: z.string() }).nullable(),
   latest_verified_backup_at: z.string().nullable(),
   mailbox_failures: z.number(), repeated_mailbox_failures: z.number(), oldest_queued_at: z.string().nullable(),
 });
+const volumeLabel = (bytes: number | null | undefined) => bytes == null ? '未采集' : gib(bytes);
 const gib = (bytes: number) => `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
 
 export function SystemStatus() {
@@ -36,7 +42,11 @@ export function SystemStatus() {
     {status.isPending && <p>正在读取系统状态…</p>}
     {status.isError && <Alert type="error" message={errorText(status.error)} />}
     {data && <>
-      {free < 20 && <Alert type={free < 10 ? 'error' : 'warning'} message="数据卷可用空间不足" />}
+      {!data.volume_online && <Alert type="error" message="数据卷离线" />}
+      {data.volume_online && free < data.disk_warning_percent &&
+        <Alert type={free < data.disk_critical_percent ? 'error' : 'warning'} message="数据卷可用空间不足" />}
+      {!data.backup_volume.online && <Alert type="warning" message="备份卷未配置或离线" />}
+      {data.sustained_memory_pressure && <Alert type="warning" message="运行环境内存使用率持续超过 90%。" />}
       {data.delivery_paused && <Alert type="warning" message="投递已暂停，核实恢复前的作业后在部署主机恢复队列。" />}
       {data.repeated_mailbox_failures > 0 &&
         <Alert type="warning" message={`${data.repeated_mailbox_failures} 个邮箱连续 3 次或以上同步失败`} />}
@@ -50,6 +60,14 @@ export function SystemStatus() {
             <Progress percent={Math.round(100 - free)} size="small" /></div> },
           { key: 'cpu', label: '运行环境 CPU', children: `${data.cpu_percent}%` },
           { key: 'memory', label: '运行环境内存', children: `${data.memory_percent}%` },
+          { key: 'swap', label: '交换空间已用', children: gib(data.swap_used_bytes) },
+          { key: 'boot', label: '主机启动时间', children: new Date(data.host_booted_at).toLocaleString('zh-CN') },
+          { key: 'ready', label: 'Web 与数据库', children: '在线' },
+          { key: 'inbox-last', label: '最近收件成功', children: data.last_inbox_success_at ?
+            new Date(data.last_inbox_success_at).toLocaleString('zh-CN') : '暂无记录' },
+          { key: 'ai', label: 'AI 最近连接测试', children: data.last_ai_check_at ?
+            <span>{({succeeded:'成功',failed:'失败',queued:'排队',running:'执行中',cancelled:'已取消'} as Record<string,string>)[data.last_ai_check_status ?? ''] ?? '暂无结果'}
+              {' · '}{new Date(data.last_ai_check_at).toLocaleString('zh-CN')}</span> : data.assistant_runtime_configured ? '待测试' : '未配置' },
           { key: 'queued', label: '待投递', children: data.queued_deliveries },
           { key: 'uncertain', label: '邮件待核实', children: data.uncertain_deliveries },
           { key: 'assistant', label: '助手待处理', children: data.assistant_queued },
@@ -66,12 +84,17 @@ export function SystemStatus() {
         { key: 'public', label: '公共资源', children: gib(data.storage.public_bytes) },
         { key: 'private', label: '个人资源', children: gib(data.storage.private_bytes) },
         { key: 'incoming', label: '接收的邮件附件', children: gib(data.storage.incoming_attachment_bytes) },
+        { key: 'temporary', label: '上传临时文件', children: volumeLabel(data.history[0]?.temporary_bytes) },
+        { key: 'log', label: '应用日志', children: volumeLabel(data.history[0]?.log_bytes) },
+        { key: 'snapshots', label: '本地备份文件', children: volumeLabel(data.history[0]?.snapshot_bytes) },
+        { key: 'outgoing', label: '发件附件引用（去重）', children: gib(data.storage.outgoing_attachment_bytes) },
       ]} />
       <h2>员工资源用量</h2>
       <Table<z.infer<typeof employee>> rowKey="id" dataSource={data.employee_usage} pagination={{ pageSize: 10 }} columns={[
         { title: '员工', render: (_, row) => row.display_name + (row.is_active ? '' : ' · 已停用') },
         { title: '文件数', dataIndex: 'resource_count' },
         { title: '用量', render: (_, row) => gib(row.bytes_used), sorter: (a, b) => a.bytes_used - b.bytes_used },
+        { title: '近 7 天增量', render: (_, row) => volumeLabel(row.weekly_growth_bytes) },
       ]} />
       <div className="page-heading"><h2>容量记录</h2><Segmented<7 | 30> value={days} onChange={setDays}
         options={[{ value: 7, label: '7 天' }, { value: 30, label: '30 天' }]} /></div>

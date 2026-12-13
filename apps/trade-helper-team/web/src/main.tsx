@@ -1,3 +1,4 @@
+import { Profile } from './profile';
 import { useEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App as AntApp, Alert, Button, ConfigProvider, Spin } from 'antd';
@@ -71,7 +72,8 @@ function Workspace() {
     <a className="skip" href="#main-content">跳至主要内容</a>
     <header className="topbar">
       <span className="wordmark">Trade Helper <span>团队版</span></span>
-      <div className="session"><span>{account.display_name}</span><Button type="text"
+      <div className="session">{admin ? <span>{account.display_name}</span> :
+        <NavLink to="/profile" aria-label="个人设置">{account.display_name}</NavLink>}<Button type="text"
         loading={logout.isPending} onClick={() => logout.mutate()}>退出登录</Button></div>
     </header>
     <nav className="sidebar" aria-label="工作区">
@@ -92,6 +94,7 @@ function Workspace() {
         {admin && <Route path="/leads" element={<Leads />} />}
         {admin && <Route path="/system" element={<SystemStatus />} />}
         {admin && <Route path="/ai-connection" element={<AiConnection />} />}
+        {!admin && <Route path="/profile" element={<Profile account={account} />} />}
         {!admin && <Route path="/mail" element={<Mail />} />}
         {!admin && <Route path="/follow-ups" element={<Customers key="due" admin={false} due />} />}
         <Route path="/resources/public" element={<ResourceLibrary key="public" visibility="public" editable={admin} />} />
