@@ -6,18 +6,20 @@
 
 | 平台 | 应用运行方式 | 员工登录地址 | 部署前准备 |
 | --- | --- | --- | --- |
-| Apple Silicon macOS | 原生 PostgreSQL 16、Caddy、Web 和后台进程，通过系统级 LaunchDaemon 启动 | `https://<团队主机名>:8443/login` | Apple Silicon Homebrew，能使用 `sudo` 的普通部署账号 |
+| Apple Silicon macOS | 原生 PostgreSQL 16、Caddy、Web 和后台进程，默认系统级 LaunchDaemon，可选用户级 LaunchAgent | `https://<团队主机名>:8443/login` | Apple Silicon Homebrew，普通部署账号。系统级注册需要 `sudo` |
 | Ubuntu LTS | Docker Engine 和 Compose v2，容器运行 PostgreSQL 16、Caddy、Web 和后台进程 | `https://<团队主机名>/login` | 可用的内网 IPv4 地址，能使用 `sudo` 的部署账号 |
 
-提前确定团队主机名，让员工设备能通过办公 DNS 或统一的设备配置解析到部署主机。保留持久数据目录，并给生产实例准备独立备份卷。安装时需要能访问依赖下载地址，Ubuntu 还需要访问容器镜像仓库。
+提前确定团队主机名，让员工设备能通过办公 DNS 或统一的设备配置解析到部署主机。Mac 仅本机使用时可选 `localhost`。安装时需要能访问依赖下载地址，Ubuntu 还需要访问容器镜像仓库。
 
 **网页入口和 AI 连接使用各自的地址。** 网页使用上表的 HTTPS 入口。Codex App Server 由部署者单独安装、登录和启动，团队版 Web 和后台进程读取它的连接配置。
 
 ## 2. 一键安装
 
-部署主机上使用同一个部署账号执行安装和后续升级。连接变量未预设时，安装器会询问主机名，Ubuntu 还会询问办公内网 IPv4 地址。下面的主机名、IP 和备份路径均为示例。
+**先确认有无原实例。** 安装器在部署账号的 `~/.config/trade-helper-team/` 登记数据目录，绑定数据库和邮箱密钥的身份。安装和后续升级使用同一个部署账号。已安装的团队版按[日常检查与升级](#6-日常检查与升级)重装或升级。Mac 旧本地团队版可能保存在 `$HOME/Library/Application Support/TradeHelperTeamLocal` 等未登记目录，需要保留旧数据并按[恢复到独立目标](#恢复到独立目标)迁入。仅在确认全新部署时使用以下 `--init-new` 示例。
 
-生产数据放在持久卷。部署前挂载独立的备份盘或 NAS，并在确认挂载后建立示例中的备份子目录。安装器要求备份目录已存在，且位于与数据目录不同的文件系统。同一物理盘上的多个卷依然可能同时丢失。安装器在部署账号下登记数据路径，并绑定数据库和邮箱密钥的身份。只有确认是全新部署时才使用 `--init-new`。
+**单机生产允许使用同一内置硬盘上的独立持久目录。** 数据和备份都要使用绝对路径，禁止临时路径、相同或相互嵌套的目录。每次创建新快照，禁止覆盖旧快照。同盘备份可用来恢复升级前的数据，无法抵御整盘损坏。建议将加密副本另存到其他物理盘或 NAS。
+
+首次 `--init-new` 未指定备份路径时，安装器创建私有目录 `$HOME/.trade-helper-team-backups`。自定义时先检查容量和权限，再将 `TRADE_HELPER_BACKUP_DIR` 指向已有的持久目录。使用外部存储时，先确认真实挂载，再建立专用子目录，例如 macOS 的 `/Volumes/TradeBackup/team` 或 Ubuntu 的 `/mnt/trade-backup/team`。安装器成功后在数据目录的 `backup-directory` 记录实际路径。
 
 ### Apple Silicon Mac mini
 
@@ -27,13 +29,21 @@
 cd apps/trade-helper-team
 export TRADE_HELPER_HOST=trade.example.com
 export TRADE_HELPER_DATA_DIR="$HOME/.trade-helper-team"
-export TRADE_HELPER_BACKUP_DIR=/Volumes/TradeBackup/team
 ./install.sh --init-new
 ```
 
-使用普通部署账号运行安装器。安装器通过 Homebrew 补齐运行依赖，并通过 `sudo` 安装系统服务。部署账号需要能读写数据目录和挂载后的备份目录。
+使用普通部署账号运行安装器。安装器通过 Homebrew 补齐缺少的依赖。Mac mini 无人值守时保留默认的 `TRADE_HELPER_LAUNCHD_SCOPE=system`，通过 `sudo` 注册到 `/Library/LaunchDaemons/`。启用 FileVault 时安排断电重启后的解锁操作，并验收所需卷可用后无需登录桌面即可恢复业务。
 
-Caddy 对员工提供 HTTPS 8443，Web API 在本机监听 `127.0.0.1:18080`，数据库使用本机 Unix socket。系统服务名称为 `local.trade-helper-team.db`、`local.trade-helper-team.web`、`local.trade-helper-team.worker` 和 `local.trade-helper-team.proxy`。如果启用了 FileVault，安排断电重启后的解锁操作，并验收系统卷和数据卷可用后无需登录桌面即可恢复业务。
+如果允许服务随桌面账号登录启动、注销停止，可以用该账号在当前图形会话执行下列首次安装示例。用户级服务文件放在 `$HOME/Library/LaunchAgents/`。服务范围和访问地址独立选择，安装时只执行一组示例。
+
+```bash
+export TRADE_HELPER_LAUNCHD_SCOPE=user
+export TRADE_HELPER_HOST=localhost
+export TRADE_HELPER_DATA_DIR="$HOME/.trade-helper-team"
+./install.sh --init-new
+```
+
+Caddy 对外提供 HTTPS 8443。主机名为 `localhost` 或 `127.0.0.1` 时只监听 `127.0.0.1:8443`，使用对应的主机名登录。Web API 在 `127.0.0.1:18080` 监听，数据库使用本机 Unix socket。安装器注册 `local.trade-helper-team.db`、`local.trade-helper-team.web`、`local.trade-helper-team.worker` 和 `local.trade-helper-team.proxy`，服务范围记录在数据目录的 `launchd-scope`。
 
 ### Ubuntu LTS
 
@@ -42,7 +52,6 @@ cd apps/trade-helper-team
 export TRADE_HELPER_HOST=trade.example.com
 export TRADE_HELPER_BIND_IP=192.168.10.20
 export TRADE_HELPER_DATA_DIR="$HOME/.trade-helper-team"
-export TRADE_HELPER_BACKUP_DIR=/mnt/trade-backup/team
 ./install.sh --init-new
 ```
 
@@ -64,7 +73,7 @@ team_compose=(docker compose --project-name trade-helper-team \
 1. 将安装器输出的 Caddy **根证书**分发到员工设备并设为可信根。Ubuntu 的副本通常位于数据目录的 `team-root.crt`。macOS 的根证书位于数据目录的 `caddy/caddy/pki/authorities/local/root.crt`。
 2. 用浏览器打开安装器输出的 `/setup`，使用部署终端显示的一次性令牌创建超管。令牌有效期为 15 分钟，使用后失效。已初始化的实例直接访问 `/login`。
 3. 超管在「员工管理」开通员工账号。员工和超管使用相同的登录地址，系统按账号角色进入对应页面。
-4. 从一台员工设备验证 DNS、HTTPS 和登录。在超管端打开「系统状态」，检查数据库以及 SMTP、IMAP、助手三个后台进程的心跳。
+4. 内网部署从员工设备验证 DNS、HTTPS 和登录。本机部署在同一台 Mac 打开 `https://localhost:8443/login`。在超管端打开「系统状态」，检查数据库以及 SMTP、IMAP、助手三个后台进程的心跳。
 
 可用系统已信任的证书验证 HTTPS 和数据库迁移状态。也可用 `curl --cacert /实际路径/根证书.crt` 显式指定根证书。
 
@@ -75,7 +84,15 @@ curl -fsS 'https://trade.example.com/api/v1/health/ready'
 curl -fsS 'https://trade.example.com:8443/api/v1/health/ready'
 ```
 
-`/health/ready` 检查 API 与当前发布版本的数据库结构是否匹配。后台进程和外部连接分别在「系统状态」「AI 连接」及员工邮箱页面验收。
+macOS 可直接从部署主机核对本次安装的证书及服务。以下命令要求 `TRADE_HELPER_HOST` 和 `TRADE_HELPER_DATA_DIR` 与本次安装一致。
+
+```bash
+ca="$TRADE_HELPER_DATA_DIR/caddy/caddy/pki/authorities/local/root.crt"
+curl -fsS --noproxy '*' --cacert "$ca" --resolve "$TRADE_HELPER_HOST:8443:127.0.0.1" \
+  "https://$TRADE_HELPER_HOST:8443/api/v1/health/ready?workers=true"
+```
+
+`/api/v1/health/ready` 检查 API 与当前发布版本的数据库结构是否匹配。附加 `workers=true` 同时检查后台心跳。外部连接分别在「AI 连接」及员工邮箱页面验收。
 
 如果首次安装令牌已过期，在部署主机的私有交互终端重新签发：
 
@@ -86,7 +103,7 @@ curl -fsS 'https://trade.example.com:8443/api/v1/health/ready'
 
 ### 启动独立服务
 
-在运行 App Server 的主机上使用专用账号安装并登录 Codex CLI。项目联调版本为 `0.171.0`，可使用仓库的 `ops/install-codex.sh` 安装到专用路径，或使用已验证的现有安装。生产环境给 App Server 配置独立的进程管理和开机启动，并保留这个运行账号的 Codex 登录状态。
+在运行 App Server 的主机上使用专用账号安装并登录 Codex CLI。项目联调版本为 `0.171.0`，可使用仓库的 `ops/install-codex.sh` 安装到专用路径，或使用已验证的现有安装。按[独立服务注册步骤](INSTALL-AGENT.md#注册独立长驻服务)配置进程管理并保留运行账号的 Codex 登录状态。团队版安装器不会代为启动 App Server。
 
 下面从包含 `install.sh` 的目录执行。选用 App Server 主机上空闲的回环端口，示例使用 `4500`。
 
@@ -111,14 +128,14 @@ bash ops/start-codex-app-server.sh ws://127.0.0.1:4500 "$codex_work" "$codex_tok
 | `TRADE_HELPER_CODEX_TOKEN_FILE` | worker 可读的绝对路径，文件内容与 App Server 使用的 capability token 一致 |
 | `TRADE_HELPER_CODEX_MODEL` | 可选的模型标识，留空使用 App Server 默认模型 |
 
-**macOS 同机部署。** 执行安装器前在部署账号的终端导出连接变量。它们会写入 LaunchDaemon 环境。App Server 使用独立账号时，将同一令牌复制到部署账号可读的受控文件，并将路径指向该副本。
+**macOS 同机直连。** 执行安装器前在部署账号的终端导出连接变量。它们会写入 Web 和 worker 的 launchd 环境。示例沿用上文的监听端口和令牌文件。App Server 使用独立账号时，将同一令牌复制到部署账号可读的受控文件，并将路径指向该副本。
 
 ```bash
 export TRADE_HELPER_CODEX_URL=ws://127.0.0.1:4500
-export TRADE_HELPER_CODEX_TOKEN_FILE="$TRADE_HELPER_DATA_DIR/keys/codex-app-server.token"
+export TRADE_HELPER_CODEX_TOKEN_FILE="$codex_token"
 ```
 
-修改已有 macOS 实例的连接时，沿用已安装版本和原数据目录，重新执行安装入口以更新系统服务环境。变更前在维护窗口确认在途邮件和研究任务已结束。
+修改已有 macOS 实例的连接时，沿用已安装版本、原数据目录和服务范围，重新执行安装入口。未重新指定的 Codex 配置沿用原 worker 的配置。变更前在维护窗口确认在途邮件和研究任务已结束。
 
 ```bash
 export TRADE_HELPER_RELEASE="$(cat "$TRADE_HELPER_DATA_DIR/release-version")"
@@ -179,15 +196,24 @@ Ubuntu 查看服务：
 "${team_compose[@]}" logs --tail=100 proxy db migrate web worker
 ```
 
-macOS 查看服务：
+macOS 先核对数据目录的 `launchd-scope`，旧版无此记录时查看原服务的 plist 路径。使用对应的一组命令，避免同时注册两个范围。日志在 `$TRADE_HELPER_DATA_DIR/logs/`。
 
 ```bash
+# 系统级 LaunchDaemon
 sudo launchctl print system/local.trade-helper-team.web
 sudo launchctl print system/local.trade-helper-team.worker
-tail -n 100 "$TRADE_HELPER_DATA_DIR/logs/worker.error.log"
 ```
 
-升级前安排维护窗口，确认在途发送和研究已结束。使用新发布包的安装入口，带上明确的发布版本标识，并沿用原数据目录、备份路径、主机名和 AI 连接配置：
+```bash
+# 用户级 LaunchAgent，后续安装器调用也要保留 user
+export TRADE_HELPER_LAUNCHD_SCOPE=user
+launchctl print "gui/$(id -u)/local.trade-helper-team.web"
+launchctl print "gui/$(id -u)/local.trade-helper-team.worker"
+```
+
+**重装或升级已有实例都执行 `./install.sh`。** 维护前检查原部署账号、服务范围、数据目录、主机名和 AI 连接，确认在途发送和研究已结束。安装器核对原库时需要数据库在线。若已完全停服，先按原配置单独启动数据库。沿用原 `TRADE_HELPER_DATA_DIR`，未显式传入 `TRADE_HELPER_BACKUP_DIR` 时读取 `backup-directory`。旧版没有记录时，从原配置核对并显式传入现有备份路径。原外置盘未挂载或找不到原备份时停止排查，禁止改用新目录绕过检查。
+
+升级时在新发布包中指定发布版本，例如以下命令。
 
 ```bash
 TRADE_HELPER_RELEASE=0.1.1 ./install.sh
@@ -195,19 +221,19 @@ TRADE_HELPER_RELEASE=0.1.1 ./install.sh
 
 安装器将发布名称和应用文件的 SHA-256 摘要组成部署标识，保存在数据目录的 `release-version`。保持默认发布名称时，修改后端、前端或数据库迁移也会触发升级前备份。旧安装首次切换到带摘要的标识时同样执行备份。
 
-版本变化时，安装器先核对原数据目录、数据库身份和原邮件密钥，再暂停投递、停止业务服务，在独立卷创建并校验数据库及附件快照，最后执行迁移。已有实例缺数据、密钥或部署记录时应查明原因，保留现场。安装器就绪检查通过后，原处于运行状态的投递队列才恢复。升级后检查 HTTPS、三个后台进程、原账号登录、原有客户和附件。
+版本变化时，安装器先核对原数据目录、数据库身份和原邮件密钥，再暂停投递、停止业务服务，在独立备份目录创建数据库及附件快照。校验内容、原库身份及密钥指纹通过后才执行迁移。已有实例缺数据、密钥或部署记录时应查明原因，保留现场。安装器就绪检查通过后，原处于运行状态的投递队列才恢复。升级后检查 HTTPS、三个后台进程、原账号登录、原有客户和附件。
 
 升级失败后，保留 `upgrade-state` 及已校验快照。修复环境后用同一个目标发布包和原备份路径重试，安装器会再次校验原快照。原快照缺失或损坏时，应取回同一份快照，或执行独立恢复流程。生产迁移统一通过安装器执行。迁移后回退应用版本时，应在独立目标上恢复与旧版本匹配的快照。
 
 ## 7. 备份、恢复与历史客户迁移
 
-应用快照包含 PostgreSQL 归档、资源库文件、邮件附件和校验清单。清单记录数据库身份和原邮件密钥的 SHA-256 指纹。将原 `keys/mail.key`、部署配置、Caddy 数据目录和对应版本的发布包分别保管在受控位置，并记录快照与发布包的对应关系。密钥、配置和快照应加密存储并限制访问。首次安装、每次升级及日常备份后都要确认快照可验证。按团队可接受的数据丢失时间设定备份频率及保留期，在另一处保留副本并定期演练恢复。
+应用快照包含 PostgreSQL 归档、资源库文件、邮件附件和校验清单。清单记录数据库身份和原邮件密钥的 SHA-256 指纹。将原 `keys/mail.key`、部署配置、Caddy 数据目录和对应版本的发布包分别保管在受控位置，并记录快照与发布包的对应关系。密钥、配置和快照应加密存储并限制访问。首次安装、每次升级及日常备份后都要确认快照可验证。按团队可接受的数据丢失时间设定备份频率及保留期，定期演练恢复。
 
-每次手工备份前确认真实挂载位置和剩余空间。新快照校验通过前保留现有备份。快照失败时保持维护状态，先核对错误，再决定恢复服务或重试。
+每次手工备份前确认实际目录、挂载情况和剩余空间。同盘时要同时预留数据库运行和快照写入的空间。使用唯一的新快照目录，禁止覆盖已有备份。以下命令逐步执行，任何一步失败都要保持维护状态，先核对错误，再决定恢复服务或重试。
 
 ### Ubuntu 备份
 
-先进入维护窗口，在原 Compose 项目执行。将 `snapshot` 设为备份卷上的新目录名：
+先进入维护窗口，在原 Compose 项目执行。将 `snapshot` 设为备份目录中的新快照名称。
 
 ```bash
 snapshot="$(date -u +%Y%m%dT%H%M%SZ)"
@@ -236,19 +262,43 @@ export TRADE_HELPER_DATABASE_URL
 TRADE_HELPER_DATABASE_URL="$(.venv/bin/python -c 'from urllib.parse import quote; import sys; print("postgresql+psycopg:///" + quote(sys.argv[1]) + "?host=" + quote(sys.argv[2], safe=""))' "$(id -un)" "$TRADE_HELPER_DATA_DIR/socket")"
 ```
 
-手工备份时先通过 `.venv/bin/python -m trade_helper_team.queue_control status` 记录队列状态，再通过同一命令的 `pause` 子命令暂停投递。用 `sudo launchctl bootout system/local.trade-helper-team.<角色>` 停止 `proxy`、`web`、`worker`，保留数据库服务。在上述环境中执行：
+手工备份时先通过 `.venv/bin/python -m trade_helper_team.queue_control status` 记录队列状态，再通过同一命令的 `pause` 子命令暂停投递。保留数据库服务，等待在途操作结束，再依次停用 `proxy`、`web`、`worker`。将表中的 `ROLE` 换成相应角色。启动命令仅用于备份和验证完成后恢复服务。
+
+| 服务范围 | 停用单个服务 | 重新加载单个服务 |
+| --- | --- | --- |
+| 系统级 | `sudo launchctl bootout system/local.trade-helper-team.ROLE` | `sudo launchctl bootstrap system /Library/LaunchDaemons/local.trade-helper-team.ROLE.plist` |
+| 用户级 | `launchctl bootout "gui/$(id -u)/local.trade-helper-team.ROLE"` | `launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/local.trade-helper-team.ROLE.plist"` |
+
+确认 `TRADE_HELPER_BACKUP_DIR` 与原备份目录一致。若当前终端没有设置该变量，从已核实的 `backup-directory` 记录取得路径。
 
 ```bash
-snapshot="$TRADE_HELPER_BACKUP_DIR/$(date -u +%Y%m%dT%H%M%SZ)"
+snapshot="${TRADE_HELPER_BACKUP_DIR:?请先设置已核实的备份目录}/$(date -u +%Y%m%dT%H%M%SZ)"
 .venv/bin/python -m trade_helper_team.backup create "$snapshot" --offline
 .venv/bin/python -m trade_helper_team.backup verify "$snapshot"
+.venv/bin/python -m trade_helper_team.backup verify-upgrade "$snapshot"
 ```
 
-校验后依次用 `sudo launchctl bootstrap system /Library/LaunchDaemons/local.trade-helper-team.<角色>.plist` 启动 `web`、`worker`、`proxy`，验收后按原队列状态决定是否恢复投递。
+日常备份校验后依次启动 `web`、`worker`、`proxy`，验收后按原队列状态决定是否恢复投递。迁移到新目标时保留源实例及其数据，保持源端停写和投递暂停。
 
 ### 恢复到独立目标
 
-使用独立主机或隔离实例，准备空 PostgreSQL 数据库和空资源目录。核对该数据库的连接参数与原生产库不同。使用支持此快照的维护工具及 PostgreSQL 16 客户端，取回原邮件密钥并指向目标的密钥文件。先校验快照，保持 Web、proxy 和 worker 停止，只启动目标数据库。恢复命令会从快照重建数据库结构。恢复目标在这一步应保持空库，安装器等恢复完成后再运行。
+**macOS 旧本地团队版迁入或使用 v2 快照恢复。** 目标须为未绑定其他安装的独立环境，数据目录必须为空或尚未创建。已有正式安装继续使用原路径升级。禁止删除已有实例、登记或密钥来腾出目标。
+
+1. 迁移前从原启动配置核对 PostgreSQL 连接、资源目录、邮箱密钥和 Codex 连接。旧本地团队版的数据库名、端口、socket 和密钥路径可能与上文的正式安装不同。核对原超管、员工、客户、附件和投递状态。记录原队列状态，暂停投递，等待在途操作结束，停止原业务进程，保留源数据库。
+2. 在指向源实例的环境中用新版维护工具执行上文的 `backup create`、`verify` 和 `verify-upgrade`。最后一项将清单与当前源数据库身份和密钥指纹比对。保留完整快照和原密钥文件。已有离线快照时需依据受信的备份记录核对来源并执行 `verify`。如果存在多个源或最新账户记录不一致，先核实差异，禁止用任意一份直接覆盖另一份。
+3. 另开终端，进入包含 `install.sh` 的发布目录。按第 2、4 节设置访问地址、服务范围和 Codex 连接。显式设置空目标、已有备份目录、其下的快照目录和原密钥的绝对路径。以下仅为路径示例，执行前逐项替换。
+
+```bash
+export TRADE_HELPER_DATA_DIR="$HOME/.trade-helper-team"
+export TRADE_HELPER_BACKUP_DIR="$HOME/.trade-helper-team-backups"
+snapshot="$TRADE_HELPER_BACKUP_DIR/已核实的快照目录名"
+original_mail_key="/原实例的实际路径/mail.key"
+./install.sh --restore-from "$snapshot" "$original_mail_key"
+```
+
+安装器核对 v2 清单和原密钥，在新建的独立空库及空资源目录中恢复，执行迁移并检查 HTTPS 及后台心跳。成功后用原账号登录，后续升级使用 `./install.sh`。若首次恢复中断，保留目标和状态文件，核实原因后只用同一快照和原密钥继续。恢复已写入部分数据且无法继续时，保留现场，在独立空目标重新演练。不要重复初始化超管。
+
+**手工恢复或 Ubuntu 隔离恢复。** 使用独立主机或隔离实例，准备空 PostgreSQL 数据库和空资源目录。核对该数据库的连接参数与原生产库不同。使用支持此快照的维护工具及 PostgreSQL 16 客户端，取回原邮件密钥并指向目标的密钥文件。先校验快照，保持 Web、proxy 和 worker 停止，只启动目标数据库。恢复命令会从快照重建数据库结构。手工恢复前不在目标库执行迁移。
 
 ```bash
 python -m trade_helper_team.backup verify /实际备份路径/snapshot
@@ -267,7 +317,9 @@ macOS 使用指向恢复目标的连接变量和对应的 `.venv/bin/python`。U
   /backups/snapshot --offline --confirm-empty-target
 ```
 
-恢复后投递保持暂停，历史未结束的投递标为「待核实」，未结束的 AI 作业取消。先用快照对应版本的应用验收原账户、客户、资源、邮箱解密和待核实队列。计划将其转为生产实例时，在独立目标保留恢复源对应的 `release-version` 和原邮箱密钥，沿用该目标的数据路径，使用常规升级入口登记新数据库身份。已有生产部署及其登记继续保留，直到操作者确认切换。
+手工恢复后计划转为生产实例时，在独立目标保留恢复源对应的 `release-version` 和原邮箱密钥，沿用该目标的数据路径，使用常规升级入口登记新数据库身份。
+
+**所有恢复方式都要核验。** 恢复后投递保持暂停，历史未结束的投递标为「待核实」，未结束的 AI 作业取消。验收原超管和员工登录、客户、资源、邮箱解密及待核实队列。保留原部署及其登记，切换前确认旧实例不会同时执行邮件或 AI 任务。
 
 回切后按邮箱服务商记录核对待核实邮件，再由管理员决定何时执行 `python -m trade_helper_team.queue_control resume`。员工在「发件箱」打开投递详情，逐封记录服务商核实结论和依据。核实已发送后系统补记一条客户跟进。核实未发送后，从原记录重新预览并确认。缺少可靠证据的条目继续待核实。
 
@@ -297,8 +349,8 @@ Ubuntu 可通过 `"${team_compose[@]}" run --rm --no-deps --volume "/旧库和�
 
 ## 8. 生产验收
 
-- 在目标 Ubuntu 主机和 Apple Silicon Mac mini 分别执行首次安装、同版本重跑、升级和重启恢复。从员工设备验证域名、证书和角色权限。
-- 验证 Mac mini 在所需卷可用时无需登录桌面即可恢复，验证 Ubuntu Compose 重建后保留数据库、资源和邮件队列。
+- 在隔离的 Ubuntu 主机和 Apple Silicon Mac mini 上分别演练首次安装、同版本重跑、升级和重启恢复。生产实例按实际流程验收，内网部署从员工设备验证域名、证书和角色权限，仅本机部署在本机验证。
+- Mac mini 系统级部署验证所需卷可用时无需登录桌面即可恢复，用户级验证注销停止和重新登录后自动启动。Ubuntu 验证 Compose 重建后保留数据库、资源和邮件队列。
 - 用测试邮箱验证 IMAP 增量同步、发信、回复、批量和预约发送，以及待核实邮件的处理。
 - 用实际部署账号测试 App Server 连接、邮件草稿生成、潜客来源证据及跨员工数据隔离。
 - 在独立目标演练备份校验、数据恢复和历史客户迁移，再批准生产使用。
