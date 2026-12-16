@@ -17,7 +17,7 @@ load_upgrade_state() {
   } <"$upgrade_state"
   if [[ "$target" != "$release" || "$snapshot_root" != "$backup_dir" || ! "$previous_queue" =~ ^(paused|running)$ ||
         ! "$backup_name" =~ ^[0-9]{8}T[0-9]{6}Z-[a-zA-Z0-9]+-before-upgrade$ ]]; then
-    printf '%s\n' "存在未完成的升级。请使用原目标发布包继续，或在恢复备份后处理 $upgrade_state。" >&2
+    printf '%s\n' "存在未完成的升级。请使用原目标发布包继续，或在恢复备份后处理 ${upgrade_state}。" >&2
     exit 1
   fi
   if [[ -f "$upgrade_state.verified" && "$(cat "$upgrade_state.verified")" != "$backup_name" ]]; then
@@ -40,6 +40,14 @@ mark_backup_verified() {
 }
 
 finish_upgrade() {
+  check_backup_volume
+  printf '%s\n' "$backup_dir" >"$data_dir/backup-directory.new"
+  mv "$data_dir/backup-directory.new" "$data_dir/backup-directory"
+  if [[ "$backup_device_mode" == external ]]; then
+    touch "$data_dir/backup-external"
+  else
+    rm -f "$data_dir/backup-external"
+  fi
   printf '%s\n' "$release" >"$data_dir/release-version.new"
   mv "$data_dir/release-version.new" "$data_dir/release-version"
   rm -f "$upgrade_state" "$upgrade_state.verified" "$data_dir/initializing"

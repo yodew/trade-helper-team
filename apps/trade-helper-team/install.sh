@@ -4,8 +4,29 @@ set -euo pipefail
 app_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 platform="$(uname -s)"
 init_new=0
-if [[ "${1:-}" == --init-new ]]; then init_new=1; shift; fi
-[[ $# == 0 ]] || { printf '%s\n' '用法：./install.sh [--init-new]' >&2; exit 2; }
+restore_source=""
+restore_key=""
+if [[ "${1:-}" == --init-new ]]; then
+  init_new=1
+  shift
+elif [[ "${1:-}" == --restore-from && $# == 3 && "$platform" == Darwin ]]; then
+  restore_source="$(cd "$2" && pwd -P)"
+  restore_key="$3"
+  [[ -s "$restore_source/manifest.json" && ! -L "$restore_source/manifest.json" &&
+     -f "$restore_key" && -s "$restore_key" && ! -L "$restore_key" ]] ||
+    { printf '%s\n' '需要完整的快照和原邮箱密钥。' >&2; exit 2; }
+  python3 - "$restore_source/manifest.json" "$restore_key" <<'PY'
+import hashlib
+import json
+import sys
+from pathlib import Path
+manifest = json.loads(Path(sys.argv[1]).read_bytes())
+if manifest.get("version") != 2 or manifest.get("key_sha256") != hashlib.sha256(Path(sys.argv[2]).read_bytes()).hexdigest():
+    sys.exit("请使用已核验的 v2 快照和原邮箱密钥。")
+PY
+  shift 3
+fi
+[[ $# == 0 ]] || { printf '%s\n' '用法：./install.sh [--init-new | --restore-from 快照目录 原邮箱密钥路径 (macOS)]' >&2; exit 2; }
 host="${TRADE_HELPER_HOST:-}"
 bind_ip="${TRADE_HELPER_BIND_IP:-}"
 data_dir="${TRADE_HELPER_DATA_DIR:-$HOME/.trade-helper-team}"
@@ -13,15 +34,29 @@ backup_dir="${TRADE_HELPER_BACKUP_DIR:-}"
 registry_dir="$HOME/.config/trade-helper-team"
 source "$app_dir/ops/deployment-preflight.sh"
 umask 077
-[[ -n "$backup_dir" && -d "$backup_dir" ]] ||
-  die '请将 TRADE_HELPER_BACKUP_DIR 指向已挂载备份卷上的现有目录。'
+if [[ -z "$backup_dir" ]]; then
+  if [[ -s "$data_dir/backup-directory" ]]; then
+    backup_dir="$(cat "$data_dir/backup-directory")"
+  elif [[ "$init_new" == 1 && ! -e "$data_dir/release-version" && ! -e "$registry_dir/database-identity" ]]; then
+    backup_dir="$HOME/.trade-helper-team-backups"
+    mkdir -p "$backup_dir"
+  fi
+fi
+[[ "$backup_dir" == /* && -d "$backup_dir" ]] ||
+  die '请将 TRADE_HELPER_BACKUP_DIR 指向现有的持久化备份目录。'
+[[ "$data_dir" == /* ]] || die '请提供绝对数据路径。'
+backup_dir="$(cd "$backup_dir" && pwd -P)"
+if [[ -n "$restore_source" ]]; then
+  [[ "$restore_source" == "$backup_dir/"* && -n "${TRADE_HELPER_DATA_DIR:-}" ]] ||
+    die '请显式选择独立空目标，并使用备份目录内的快照。'
+fi
 if [[ ! -d "$data_dir" ]]; then
-  [[ "$init_new" == 1 ]] || die "找不到原数据目录：$data_dir"
+  [[ "$init_new" == 1 || -n "$restore_source" ]] || die "找不到原数据目录：$data_dir"
   persistent_path "$data_dir"
+  case "$data_dir/" in "$backup_dir/"*) die '生产数据目录不能放在备份目录内。' ;; esac
   mkdir -p "$data_dir"
 fi
 data_dir="$(cd "$data_dir" && pwd -P)"
-backup_dir="$(cd "$backup_dir" && pwd -P)"
 for directory in "$data_dir" "$backup_dir"; do
   if [[ "$directory" == *$'\n'* || "$directory" == *'$'* || "$directory" == *'#'* ]]; then
     die '路径不能包含换行、美元符号或 # 字符'
@@ -60,15 +95,19 @@ printf '%s\n' "平台 $platform" "数据目录 $data_dir" "主机名 $host"
 umask 077
 mkdir -p "$data_dir"/{keys,resources}
 if [[ ! -s "$data_dir/keys/mail.key" ]]; then
-  [[ "$init_new" == 1 && ! -e "$data_dir/postgres" && ! -e "$data_dir/database-identity" &&
+  [[ ( "$init_new" == 1 || -n "$restore_source" ) && ! -e "$data_dir/postgres" && ! -e "$data_dir/database-identity" &&
      ! -e "$registry_dir/database-identity" && ! -L "$data_dir/keys/mail.key" ]] ||
     die '原邮件密钥缺失，请恢复原密钥。'
-  openssl rand -base64 32 >"$data_dir/keys/mail.key.new"
+  if [[ -n "$restore_source" ]]; then
+    install -m 0600 "$restore_key" "$data_dir/keys/mail.key.new"
+  else
+    openssl rand -base64 32 >"$data_dir/keys/mail.key.new"
+  fi
   mv "$data_dir/keys/mail.key.new" "$data_dir/keys/mail.key"
 fi
 
 if [[ "$platform" == Darwin ]]; then
-  "$app_dir/ops/install-macos.sh" "$app_dir" "$data_dir" "$host"
+  "$app_dir/ops/install-macos.sh" "$app_dir" "$data_dir" "$host" "$restore_source"
   exit
 fi
 
