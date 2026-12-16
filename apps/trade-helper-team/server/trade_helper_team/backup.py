@@ -137,19 +137,34 @@ def sync_path(path: Path) -> None:
         os.close(descriptor)
 
 
-def snapshot(destination: Path) -> None:
-    """Publish the database and resources together on the mounted backup volume."""
-    resources = Path(os.environ["TRADE_HELPER_RESOURCE_DIR"])
-    if resources.is_symlink() or not resources.is_dir():
-        raise BackupError("The live resource directory is missing or unsafe")
+def snapshot_path(destination: Path, resources: Path) -> Path:
+    """Keep snapshots outside the deployment and out of earlier snapshots."""
     if (
         destination.exists()
         or destination.is_symlink()
         or not destination.parent.is_dir()
     ):
-        raise BackupError("Choose a new backup path on an existing backup volume")
-    if resources.stat().st_dev == destination.parent.stat().st_dev:
-        raise BackupError("The backup volume must differ from the live resource volume")
+        raise BackupError("Choose a new snapshot name in an existing backup directory")
+    parent = destination.parent.resolve(strict=True)
+    data = resources.resolve(strict=True).parent
+    if data.is_relative_to(parent):
+        raise BackupError("Choose a backup directory outside the live data directory")
+    # Compare directory identities as well as resolving symlinks. Bind mounts and
+    # case-insensitive filesystems can expose the same directory under other names.
+    for directory in (parent, *parent.parents):
+        if directory.samefile(data) or directory.samefile(resources):
+            raise BackupError("Choose a backup directory outside the live data directory")
+        if (directory / MANIFEST).is_file() or (directory / DUMP).is_file():
+            raise BackupError("Do not nest a new snapshot inside an existing snapshot")
+    return parent / destination.name
+
+
+def snapshot(destination: Path) -> None:
+    """Publish the database and resources together in a separate backup directory."""
+    resources = Path(os.environ["TRADE_HELPER_RESOURCE_DIR"])
+    if resources.is_symlink() or not resources.is_dir():
+        raise BackupError("The live resource directory is missing or unsafe")
+    destination = snapshot_path(destination, resources)
     with database().begin() as connection:
         protect_snapshot(connection)
         write_snapshot(destination, resources, connection)
@@ -191,6 +206,8 @@ def write_snapshot(destination: Path, resources: Path, connection: Connection) -
             sync_path(stage / item.path)
         for path in (stage / MANIFEST, stage / FILES, stage):
             sync_path(path)
+        if destination.exists() or destination.is_symlink():
+            raise BackupError("Snapshot destination already exists")
         stage.rename(destination)
         sync_path(destination.parent)
 
