@@ -413,6 +413,7 @@ def verify_mail_queue(
     received = employee.get("/api/v1/mail/inbox").json()
     assert len(received) == 1
     assert colleague.get(f"/api/v1/mail/inbox/{received[0]['id']}").status_code == 404
+    verify_inbox_preview(admin,employee,colleague,mailbox,employee_csrf,received[0]["id"])
     created = employee.post(
         "/api/v1/customers",
         headers=employee_csrf,
@@ -450,6 +451,15 @@ def verify_mail_queue(
         ),
     )
     assert source.status_code == 201
+    file_id = source.json()["id"]
+    resource_url = f"/api/v1/resources/{file_id}/preview"
+    assert colleague.get(resource_url + "?thumbnail=true").status_code == 404
+    assert admin.get(resource_url).status_code == 404
+    thumb = employee.get(resource_url + "?thumbnail=true")
+    assert thumb.status_code == 200 and thumb.headers["content-type"] == "image/jpeg"
+    assert "no-store" in thumb.headers["cache-control"]
+    assert thumb.content.startswith(bytes.fromhex("ffd8"))
+    assert employee.get(resource_url).json()["pages"] == 1
     draft = employee.post(
         "/api/v1/mail/drafts", headers=employee_csrf,
         json={"content": payload | {"attachments": [source.json()["id"]]}},
@@ -500,10 +510,17 @@ def verify_mail_queue(
         == "Assistant subject"
     )
     response = employee.post(
-        "/api/v1/mail/previews", headers=employee_csrf, json=payload
+        "/api/v1/mail/previews", headers=employee_csrf, json=payload | {"attachments": [file_id]}
     )
     assert response.status_code == 201, response.text
     batch = response.json()
+    delivery_id = batch["deliveries"][0]["id"]
+    delivery_file = f"/api/v1/mail/deliveries/{delivery_id}/attachments/{file_id}/preview"
+    assert employee.get(delivery_file + "?thumbnail=true").content == thumb.content
+    assert employee.get(delivery_file).json()["pages"] == 1
+    assert colleague.get(delivery_file + "?thumbnail=true").status_code == 404
+    assert admin.get(delivery_file).status_code == 403
+    assert employee.get(delivery_file.replace(file_id, delivery_id)).status_code == 404
     assert batch["deliveries"][0]["subject"] == "Samples for Sample Buyer"
     assert batch["deliveries"][0]["body"] == "Hello Buyer\n\nRegards,\nSamples Team"
     with database().begin() as connection:
@@ -532,7 +549,8 @@ def verify_mail_queue(
         message = build_message(job)
         assert message["To"] == "buyer@example.com"
         assert str(message["Message-ID"]).startswith(f"<{job.id}@")
-        assert message.get_content().strip() == "Hello Buyer\n\nRegards,\nSamples Team"
+        assert [part.get_filename() for part in message.iter_attachments()] == ["sample.png"]
+        assert message.get_body().get_content().strip() == "Hello Buyer\n\nRegards,\nSamples Team"
     with database().begin() as connection:
         assert claim(connection) is None
         finish_delivery(connection, job.id, Result("sent"))
@@ -886,10 +904,112 @@ def verify_lead_review(admin: TestClient, employee: TestClient, colleague: TestC
     assert admin.post(failed_review, headers=headers).json()["status"] == "recorded"
 
     recipient = colleague.get("/api/v1/auth/me").json()
-    assert admin.post(f"{customers}/handoffs", headers=headers, json={
-        "customer_ids": [approved["customer_id"]], "owner_id": recipient["id"],
-    }).status_code == 204
+    assert (
+        admin.post(
+            f"{customers}/handoffs",
+            headers=headers,
+            json={
+                "customer_ids": [approved["customer_id"]],
+                "owner_id": recipient["id"],
+            },
+        ).status_code
+        == 204
+    )
     assert colleague.get(path).json()["owner_name"] == recipient["display_name"]
     assert employee.get(path).status_code == 404
     history = admin.get(f"{path}/handoffs").json()
-    assert history[0]["previous_owner"] is None and history[0]["owner"] == recipient["display_name"]
+    assert (
+        history[0]["previous_owner"] is None
+        and history[0]["owner"] == recipient["display_name"]
+    )
+
+
+def verify_inbox_preview(
+    admin, employee, colleague, mailbox, employee_csrf, initial_id
+):
+    from email.message import EmailMessage
+    from unittest.mock import MagicMock
+
+    item = EmailMessage()
+    item["From"] = "orders@example.com"
+    item["Message-ID"] = "<orders@example.com>"
+    item.set_content("Plain order")
+    item.add_alternative("<p>Original <strong>order</strong></p>", subtype="html")
+    item.add_attachment(
+        b"hello", maintype="text", subtype="plain", filename="order.txt"
+    )
+    parsed = parse_message(item.as_bytes())
+    record(mailbox, 100, 4, parsed)
+    summary = next(
+        m
+        for m in employee.get("/api/v1/mail/inbox").json()
+        if m["sender"] == "orders@example.com"
+    )
+    path = f"/api/v1/mail/inbox/{summary['id']}"
+    data = employee.get(path).json()
+    assert (
+        data["body"] == "Plain order"
+        and "<strong>order</strong>" in data["formatted_body"]
+    )
+    attachment = f"/attachments/{data['attachments'][0]['id']}"
+    url = path + attachment + "/preview"
+    assert employee.get(url + "?thumbnail=true").status_code == 415
+    assert colleague.get(url + "?thumbnail=true").status_code == 404
+    assert admin.get(url).status_code == 403
+    assert colleague.get(url).status_code == 404
+    assert (
+        employee.get(
+            f"/api/v1/mail/inbox/{initial_id}" + attachment + "/preview"
+        ).status_code
+        == 404
+    )
+    assert employee.get(path + attachment).content == b"hello"
+    response = employee.get(url)
+    assert (
+        response.json() == {"pages": 1, "text": "hello"}
+        and "no-store" in response.headers["cache-control"]
+    )
+    with database().begin() as c:
+        c.execute(
+            text("update inbox_messages set formatted_body=null where id=:id"),
+            {"id": summary["id"]},
+        )
+    assert employee.post(path + "/layout").status_code == 403
+    assert (
+        colleague.post(
+            path + "/layout",
+            headers={"X-CSRF-Token": colleague.cookies["__Host-team-csrf"]},
+        ).status_code
+        == 404
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        transport = MagicMock()
+        server = transport.return_value.__enter__.return_value
+        server.select.return_value = ("OK", [b"1"])
+        server.response.return_value = ("UIDVALIDITY", [b"111"])
+        patch.setattr("trade_helper_team.inbox.imap_transport", transport)
+        assert employee.post(path + "/layout", headers=employee_csrf).status_code == 409
+        server.uid.assert_not_called()
+        server.response.return_value = ("UIDVALIDITY", [b"100"])
+        server.uid.side_effect = [
+            ("OK", [b"RFC822.SIZE 1000"]),
+            ("OK", [(b"BODY[]", item.as_bytes())]),
+        ]
+        restored = employee.post(path + "/layout", headers=employee_csrf)
+        assert restored.json() == data
+        assert "BODY.PEEK" in server.uid.call_args.args[-1]
+        assert employee.post(path + "/layout", headers=employee_csrf).json() == data
+        assert transport.call_count == 2
+        with database().begin() as c:
+            c.execute(
+                text("update inbox_messages set formatted_body='<p>cached</p>' where id=:id"),
+                {"id": summary["id"]},
+            )
+        assert employee.get(path).json()["layout_outdated"]
+        server.uid.side_effect = [
+            ("OK", [b"RFC822.SIZE 1000"]),
+            ("OK", [(b"BODY[]", item.as_bytes())]),
+        ]
+        assert employee.post(path + "/layout", headers=employee_csrf).json() == data
+        assert not employee.get(path).json()["layout_outdated"]
+    assert employee.get(path + attachment).content == b"hello"

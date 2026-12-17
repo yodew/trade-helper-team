@@ -3,13 +3,13 @@ import { Alert, Button, Form, Input, Modal, Select, Space, Table } from 'antd';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { z } from 'zod';
 import { api, errorText } from './api';
+import { contentFields, InboxContent } from './inbox-content';
 
 const summary = z.object({
   id: z.uuid(), sender: z.string(), sender_name: z.string(), subject: z.string(), received_at: z.string(),
 });
 const detail = summary.extend({
-  body: z.string(), customers: z.array(z.uuid()),
-  attachments: z.array(z.object({ id: z.uuid(), name: z.string(), size_bytes: z.number() })),
+  ...contentFields, customers: z.array(z.uuid()),
 });
 const syncState = z.object({ last_success: z.string().nullable(), reason: z.string().nullable() }).nullable();
 const receivedTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' });
@@ -90,15 +90,16 @@ export function Inbox({ reply, initialMessage }: { readonly reply: (reply: Reply
       ]} />
     <div className="pager"><Button disabled={!page} onClick={() => setPage(page - 1)}>上一页</Button>
       <Button disabled={(messages.data?.length ?? 0) < 25} onClick={() => setPage(page + 1)}>下一页</Button></div>
-    <Modal className="inbox-detail workspace-detail" title={message?.subject || '来信'} open={opened !== null}
-      onCancel={() => setOpened(null)} footer={null} width={700}>
+    <Modal className="inbox-detail workspace-detail" destroyOnHidden title={message?.subject || '来信'} open={opened !== null}
+      onCancel={() => setOpened(null)} footer={null} width={820}>
       {current.isPending && <p>正在读取邮件…</p>}
       {current.isError && <Alert type="error" message={errorText(current.error)} />}
       {message && <>
-        <p>{message.sender_name} &lt;{message.sender}&gt;</p><p className="mail-body">{message.body}</p>
-        {message.attachments.length > 0 && <ul>{message.attachments.map((item) => <li key={item.id}>
-          <a href={`/api/v1/mail/inbox/${message.id}/attachments/${item.id}`} download>{item.name}</a>
-        </li>)}</ul>}
+        <div className="inbox-byline">
+          <span>{message.sender_name && <strong>{message.sender_name} </strong>}{message.sender}</span>
+          <time dateTime={message.received_at}>{receivedTime.format(new Date(message.received_at))}</time>
+        </div>
+        <InboxContent key={message.id} message={message} />
         {message.customers.length === 1 ? <Button type="primary" onClick={() => {
           const customerId = message.customers[0];
           if (customerId) reply({ id: message.id, subject: message.subject, sender: message.sender, customerId });

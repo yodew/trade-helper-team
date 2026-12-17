@@ -3,36 +3,14 @@
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email import policy
+from email.message import EmailMessage
 from email.parser import BytesParser
 from email.utils import parseaddr, parsedate_to_datetime
-from html.parser import HTMLParser
 from pathlib import Path
 from uuid import UUID, uuid4
 
+from .inbox_layout import layout
 from .resource_storage import resource_path
-
-
-class PlainText(HTMLParser):
-    """Extract readable text without loading any linked content."""
-
-    def __init__(self) -> None:
-        super().__init__(convert_charrefs=True)
-        self.parts: list[str] = []
-        self.hidden = 0
-
-    def handle_starttag(self, tag: str, _attrs: list[tuple[str, str | None]]) -> None:
-        if tag in {"script", "style", "head"}:
-            self.hidden += 1
-        elif not self.hidden and tag in {"p", "div", "br", "li", "tr"}:
-            self.parts.append("\n")
-
-    def handle_endtag(self, tag: str) -> None:
-        if tag in {"script", "style", "head"} and self.hidden:
-            self.hidden -= 1
-
-    def handle_data(self, data: str) -> None:
-        if not self.hidden:
-            self.parts.append(data)
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,29 +33,29 @@ class ParsedMessage:
     message_id: str
     received_at: datetime
     attachments: tuple[InboxAttachment, ...]
+    formatted_body: str = ""
+
+
+def decode_text(part: EmailMessage | None) -> str:
+    if part is None:
+        return ""
+    try:
+        content = part.get_content()
+    except (LookupError, UnicodeError):
+        content = (part.get_payload(decode=True) or b"").decode(
+            "utf-8", errors="replace"
+        )
+    return content.replace("\x00", "").strip() if isinstance(content, str) else ""
 
 
 def parse_message(raw: bytes) -> ParsedMessage:
     """Decode headers and text without enabling HTML or remote images."""
     message = BytesParser(policy=policy.default).parsebytes(raw)
     sender_name, sender = parseaddr(str(message.get("From", "")))
-    body = ""
-    part = message.get_body(preferencelist=("plain", "html"))
-    if part:
-        try:
-            content = part.get_content()
-        except (LookupError, UnicodeError):
-            content = (part.get_payload(decode=True) or b"").decode(
-                "utf-8", errors="replace"
-            )
-        if isinstance(content, str):
-            if part.get_content_subtype() == "html":
-                parser = PlainText()
-                parser.feed(content)
-                parser.close()
-                body = "".join(parser.parts)
-            else:
-                body = content
+    plain = decode_text(message.get_body(preferencelist=("plain",)))
+    html = decode_text(message.get_body(preferencelist=("html",)))
+    extracted, formatted = layout(html) if html else ("", "")
+    body = plain or extracted
     try:
         date = parsedate_to_datetime(str(message.get("Date", "")))
         received = (
@@ -106,6 +84,7 @@ def parse_message(raw: bytes) -> ParsedMessage:
         str(message.get("Message-ID", ""))[:998].replace("\r", "").replace("\n", ""),
         received,
         tuple(attachments),
+        formatted,
     )
 
 

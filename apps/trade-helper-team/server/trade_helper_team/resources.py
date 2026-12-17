@@ -1,19 +1,21 @@
 """Public and employee-private resource access."""
 
 from base64 import b64decode
+from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from anyio import Path as AsyncPath
 from anyio import to_thread
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter
 from sqlalchemy import bindparam, text
 from sqlalchemy.engine import Connection
 
 from .accounts import Account, CsrfHeader, SessionCookie, current_account, require_admin
 from .database import database
+from .inbox_preview import resource_preview
 from .resource_storage import MediaType, resource_path, store_upload
 
 router = APIRouter(prefix="/api/v1/resources")
@@ -235,7 +237,8 @@ def list_categories(visibility: Visibility, session: SessionCookie = None) -> li
 
 @router.get("/metadata")
 def selected_resources(
-    ids: Annotated[list[UUID], Query(min_length=1, max_length=12)],
+    # Up to two thumbnails for each of 25 drafts. Sending is still limited to 12 files.
+    ids: Annotated[list[UUID], Query(min_length=1, max_length=50)],
     session: SessionCookie = None,
 ) -> list[Resource]:
     """Resolve saved attachment references independently of the current page."""
@@ -279,10 +282,7 @@ def change_categories(
                 audit_resource(connection, actor.id, resource_id, "edit")
 
 
-@router.get("/{resource_id}/file")
-def download(
-    resource_id: UUID, session: SessionCookie = None, preview: bool = False
-) -> FileResponse:
+def resource_file(resource_id: UUID, session: SessionCookie) -> tuple[Path, str, str]:
     """Authorize downloads without disclosing another employee's resource."""
     with database().connect() as connection:
         actor = current_account(connection, session)
@@ -300,12 +300,31 @@ def download(
     path = resource_path(resource_id)
     if row is None or not path.is_file():
         raise HTTPException(404, "Resource not found")
-    if preview and row["media_type"] not in {"image/png", "image/jpeg"}:
+    return path, row["name"], row["media_type"]
+
+
+@router.get("/{resource_id}/preview")
+def preview_file(
+    resource_id: UUID,
+    page: Annotated[int, Query(ge=1)] = 1,
+    thumbnail: bool = False,
+    session: SessionCookie = None,
+) -> Response:
+    path, _, media_type = resource_file(resource_id, session)
+    return resource_preview(path, media_type, page, thumbnail)
+
+
+@router.get("/{resource_id}/file")
+def download(
+    resource_id: UUID, session: SessionCookie = None, preview: bool = False
+) -> FileResponse:
+    path, name, media_type = resource_file(resource_id, session)
+    if preview and media_type not in {"image/png", "image/jpeg"}:
         raise HTTPException(415, "This resource cannot be previewed inline")
     return FileResponse(
         path,
-        media_type=row["media_type"],
-        filename=row["name"],
+        media_type=media_type,
+        filename=name,
         content_disposition_type="inline" if preview else "attachment",
         headers={
             "Cache-Control": "private, no-store",

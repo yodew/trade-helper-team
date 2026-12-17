@@ -3,13 +3,14 @@ import { Alert, Button, Checkbox, Input, Modal, Segmented, Select, Space, Table 
 import { useQuery } from '@tanstack/react-query';
 import { z } from 'zod';
 import { api, errorText, resourceSchema } from './api';
+import { ResourceThumb } from './attachment-preview';
 import type { Resource, Visibility } from './api';
 import { categoryChoices, categoryName, fileSize, ResourcePager, useResourceCategories, useResourcePage } from './resource-catalog';
 
 export const ATTACHMENT_LIMIT = 12;
 const emptySelection: readonly string[] = [];
 
-function useSelectedResources(ids: readonly string[]) {
+export function useSelectedResources(ids: readonly string[]) {
   return useQuery({
     queryKey: ['resource-metadata', ids], enabled: ids.length > 0,
     queryFn: async ({ signal }) => {
@@ -51,10 +52,11 @@ function AttachmentPicker({ initial, close, confirm }: {
     <Table<Resource> size="small" rowKey="id" pagination={false} tableLayout="fixed" loading={files.isPending}
       dataSource={files.data?.items ?? []} locale={{ emptyText: files.isError ? '无法读取资源' : '没有符合条件的资源' }}
       columns={[
-        { title: '文件名', render: (_, row) => <Checkbox checked={selected.includes(row.id)}
+        { title: '文件名', render: (_, row) => <div className="attachment-file">
+          <ResourceThumb file={row} /><Checkbox checked={selected.includes(row.id)}
           disabled={selected.length >= ATTACHMENT_LIMIT && !selected.includes(row.id)}
           onChange={(event) => setSelected((ids) => event.target.checked
-            ? [...ids, row.id] : ids.filter((id) => id !== row.id))}>{row.name}</Checkbox> },
+            ? [...ids, row.id] : ids.filter((id) => id !== row.id))}>{row.name}</Checkbox></div> },
         { title: '分类', width: '25%', ellipsis: true, render: (_, row) => categoryName(row.category) },
         { title: '大小', width: 86, render: (_, row) => fileSize(row.size_bytes) },
       ]} />
@@ -89,7 +91,9 @@ export function ResourceAttachments({ id, value = emptySelection, onChange, disa
         const file = resources.get(resourceId);
         const name = file?.name ?? (metadata.isSuccess ? `附件 ${index + 1} 已不可用` : `附件 ${index + 1}`);
         return <li key={resourceId}>
-          <span>{name}{file && <small> · {file.visibility === 'public' ? '公共资源' : '个人资源'}</small>}</span>
+          <div className="attachment-file">{file && <ResourceThumb file={file} />}
+            <span>{name}{file && <small> · {file.visibility === 'public' ? '公共资源' : '个人资源'}</small>}</span>
+          </div>
           <Button type="link" aria-label={`移除 ${name}`}
             onClick={() => onChange?.(value.filter((item) => item !== resourceId))}>移除</Button>
         </li>;
@@ -98,5 +102,23 @@ export function ResourceAttachments({ id, value = emptySelection, onChange, disa
     {picking && <AttachmentPicker initial={value} close={closePicker} confirm={(next) => {
       onChange?.(next); closePicker();
     }} />}
+  </div>;
+}
+
+export function SelectedFiles({ids, metadata, compact = false}: {
+  ids: readonly string[]; metadata: ReturnType<typeof useSelectedResources>; compact?: boolean;
+}) {
+  const visible = compact ? ids.slice(0, 2) : ids;
+  if (!ids.length) return null;
+  return <div className={compact ? 'attachment-strip' : 'attachment-cards'}>
+    {visible.map(id => {
+      const file = metadata.data?.find(item => item.id === id);
+      if (!file) return <small key={id}>{metadata.isPending ? '加载中' : '不可用'}</small>;
+      return <div className="attachment-file" key={file.id}>
+        <ResourceThumb file={file} />
+        {!compact && <span>{file.name}{file.description && <small>{file.description}</small>}</span>}
+      </div>;
+    })}
+    {compact && ids.length > visible.length && <small>+{ids.length - visible.length}</small>}
   </div>;
 }

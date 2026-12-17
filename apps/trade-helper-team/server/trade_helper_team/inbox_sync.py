@@ -5,7 +5,6 @@ import imaplib
 import json
 import logging
 import re
-import ssl
 from datetime import UTC, datetime, timedelta
 from time import sleep
 from typing import Final
@@ -18,6 +17,7 @@ from sqlalchemy import text
 from .capacity import sample
 from .database import database
 from .inbox_reader import ParsedMessage, parse_message, store_incoming_attachment
+from .mail_connection import imap_transport, open_inbox
 from .mail_crypto import open_password
 from .operations import heartbeat
 
@@ -93,8 +93,8 @@ def record(
             new = connection.execute(
                 text("""
                     INSERT INTO inbox_messages(id,account_id,mailbox_key,uid_validity,uid,sender,
-                        sender_name,subject,body,message_id,received_at,attachments)
-                    VALUES(:id,:account,:key,:validity,:uid,:sender,:name,:subject,:body,:message_id,
+                        sender_name,subject,body,formatted_body,message_id,received_at,attachments)
+                    VALUES(:id,:account,:key,:validity,:uid,:sender,:name,:subject,:body,:formatted_body,:message_id,
                         :received,CAST(:attachments AS jsonb))
                     ON CONFLICT (account_id,mailbox_key,uid_validity,uid) DO NOTHING RETURNING id
                 """),
@@ -105,6 +105,7 @@ def record(
                     "name": message.sender_name,
                     "subject": message.subject,
                     "body": message.body,
+                    "formatted_body": message.formatted_body,
                     "message_id": message.message_id,
                     "received": message.received_at,
                     "attachments": json.dumps(
@@ -161,20 +162,20 @@ def fetch_one(
     raise imaplib.IMAP4.error("Message body missing")
 
 
+def select_mailbox(server: imaplib.IMAP4_SSL) -> int:
+    open_inbox(server)
+    validity_field = server.response("UIDVALIDITY")[1]
+    if not validity_field or not validity_field[0]:
+        raise imaplib.IMAP4.error("UIDVALIDITY missing")
+    return int(validity_field[0])
+
+
 def sync(mailbox: IncomingMailbox) -> None:
     """Synchronize unseen UIDs without modifying the server mailbox."""
     password = open_password(mailbox.account_id, mailbox.encrypted_password)
-    with imaplib.IMAP4_SSL(
-        mailbox.imap_host, ssl_context=ssl.create_default_context(), timeout=15
-    ) as server:
+    with imap_transport(mailbox.imap_host) as server:
         server.login(mailbox.username, password)
-        if "ID" in server.capabilities:
-            server.xatom("ID", '("name" "Trade Helper Team")')
-        code, _ = server.select("INBOX", readonly=True)
-        validity_field = server.response("UIDVALIDITY")[1]
-        if code != "OK" or not validity_field or not validity_field[0]:
-            raise imaplib.IMAP4.error("UIDVALIDITY missing")
-        validity = int(validity_field[0])
+        validity = select_mailbox(server)
         start = current_position(mailbox, validity)
         next_field: list[bytes] | None = None
         if start == 0:

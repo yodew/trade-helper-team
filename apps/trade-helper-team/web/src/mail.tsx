@@ -10,7 +10,8 @@ import { Inbox } from './inbox';
 import type { Reply } from './inbox';
 import { jobSchema, jobStatus } from './leads';
 import { useRefreshResources } from './resource-catalog';
-import { ATTACHMENT_LIMIT, ResourceAttachments } from './resource-attachments';
+import { AttachmentPreviewButton } from './attachment-preview';
+import { ATTACHMENT_LIMIT, ResourceAttachments, SelectedFiles, useSelectedResources } from './resource-attachments';
 
 const mailboxSchema = z.object({ address: z.string(), display_name: z.string(), username: z.string(),
   smtp_host: z.string(), smtp_port: z.union([z.literal(465), z.literal(587)]), imap_host: z.string(), signature: z.string() });
@@ -98,7 +99,13 @@ function deliveryStatus(mail: Delivery) {
 function DeliveryDetails({mail, actions}: {readonly mail: Delivery; readonly actions?: DeliveryAction | undefined}) {
   return <>
     <p><strong>{mail.subject}</strong></p><p className="mail-body">{mail.body}</p>
-    {mail.attachments.length > 0 && <ul>{mail.attachments.map(item => <li key={item.id}>{item.name}</li>)}</ul>}
+    {mail.attachments.length > 0 && <div className="attachment-cards">
+      {mail.attachments.map(item => <div className="attachment-file" key={item.id}>
+        <AttachmentPreviewButton name={item.name}
+          url={'/api/v1/mail/deliveries/'+mail.id+'/attachments/'+item.id+'/preview'} />
+        <span>{item.name}</span>
+      </div>)}
+    </div>}
     {mail.reason && deliveryNotices[mail.reason] && <p>{deliveryNotices[mail.reason]}</p>}
     {mail.status === 'uncertain' && <Alert type="warning" message="投递结果待核实，请先核对邮箱服务商记录。" />}
     {mail.reconciliation && <p>{mail.reconciliation.actor} · {new Date(mail.reconciliation.created_at).toLocaleString('zh-CN')} ·
@@ -153,6 +160,7 @@ function Composer({ opened, reply, recipient }: { readonly opened: Draft | null;
   });
   const refreshResources = useRefreshResources('private');
   const attachmentIds = Form.useWatch('attachments', form) ?? [];
+  const assistantFiles = useSelectedResources(assistantOpen ? attachmentIds : []);
   const upload = useMutation({
     mutationFn: async (file: File) => resourceSchema.parse(await api.post('/api/v1/resources', {
       searchParams: { visibility: 'private', name: file.name }, body: file,
@@ -285,7 +293,10 @@ function Composer({ opened, reply, recipient }: { readonly opened: Draft | null;
       {job.data?.reason && attachmentFailures[job.data.reason] &&
         <Alert showIcon type="error" message={attachmentFailures[job.data.reason]} />}
       {job.data?.attachment_note && <Alert showIcon type="warning" message={job.data.attachment_note} />}
-      {attachmentIds.length > 0 && <p>助手将参考 {attachmentIds.length} 个已选附件的内容和资源库描述。</p>}
+      {assistantOpen && attachmentIds.length > 0 && <>
+        <p>助手将参考 {attachmentIds.length} 个已选附件的内容和资源库描述。</p>
+        <SelectedFiles ids={attachmentIds} metadata={assistantFiles} />
+      </>}
       <Select aria-label="写作用途" value={purpose} onChange={setPurpose} options={[
         { value: 'sample', label: '样品邮件' }, { value: 'outreach', label: '开发信' }, { value: 'follow_up', label: '跟进' },
         { value: 'reply', label: '回复' }, { value: 'rewrite', label: '改写' },
@@ -312,11 +323,14 @@ function Drafts({ open }: { readonly open: (draft: Draft) => void }) {
   const [page, setPage] = useState(0);
   const drafts = useQuery({ queryKey: ['mail-drafts', page], queryFn: async () =>
     z.array(draftSchema).parse(await api.get('/api/v1/mail/drafts', { searchParams: {offset: page * 25, limit: 26} }).json()) });
+  const rows = drafts.data?.slice(0, 25) ?? [];
+  const thumbnails = useSelectedResources([...new Set(rows.flatMap(row => row.content.attachments.slice(0, 2)))]);
   return <>
     {drafts.isError && <Alert type="error" message={errorText(drafts.error)} />}
-    <Table<Draft> rowKey="id" pagination={false} loading={drafts.isPending} dataSource={drafts.data?.slice(0, 25) ?? []}
+    <Table<Draft> rowKey="id" pagination={false} loading={drafts.isPending} dataSource={rows}
       locale={{ emptyText: '暂无草稿' }} columns={[
         { title: '主题', render: (_, row) => <Button type="link" onClick={() => open(row)}>{row.content.subject || '无主题'}</Button> },
+        { title: '附件', width: 132, render: (_, row) => <SelectedFiles ids={row.content.attachments} metadata={thumbnails} compact /> },
         { title: '更新时间', render: (_, row) => new Date(row.updated_at).toLocaleString('zh-CN') },
       ]} />
     <MailPages page={page} count={drafts.data?.length ?? 0} change={setPage} />

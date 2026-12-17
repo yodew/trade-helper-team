@@ -6,7 +6,7 @@ from typing import Annotated
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import AwareDatetime, BaseModel, ConfigDict, StringConstraints
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
@@ -15,6 +15,8 @@ from .accounts import CsrfHeader, SessionCookie
 from .customer_models import normalize_tag
 from .database import database
 from .delivery_rules import ATTEMPTS, WAIT_REASON, contact_is_stopped
+from .inbox_preview import resource_preview
+from .resource_storage import resource_path
 from .mail_models import AttachmentSnapshot, Batch, BatchSummary, DeliveryStatus, MailPreviewInput
 from .mailboxes import mail_employee
 from .mail_worker import Result, finish_delivery
@@ -415,6 +417,33 @@ def reconcile(delivery_id: UUID, fields: ReconcileInput, session: SessionCookie 
         """), params)
         finish_delivery(connection, delivery_id, Result("sent" if fields.accepted else "failed", "provider_verified"),
                         previous="uncertain")
+
+
+@router.get("/deliveries/{delivery_id}/attachments/{attachment_id}/preview")
+def preview_delivery_file(
+    delivery_id: UUID,
+    attachment_id: UUID,
+    page: Annotated[int, Query(ge=1)] = 1,
+    thumbnail: bool = False,
+    session: SessionCookie = None,
+) -> Response:
+    """Only the sender may preview an immutable attachment in this delivery."""
+    with database().connect() as connection:
+        actor = mail_employee(connection, session)
+        snapshot = connection.execute(
+            text("""
+                SELECT item
+                FROM mail_deliveries d JOIN mail_batches b ON b.id=d.batch_id
+                CROSS JOIN LATERAL jsonb_array_elements(d.attachments) item
+                WHERE d.id=:delivery AND b.account_id=:actor AND item->>'id'=:file
+            """),
+            {"delivery": delivery_id, "actor": actor.id, "file": str(attachment_id)},
+        ).scalar_one_or_none()
+    path = resource_path(attachment_id)
+    if snapshot is None or not path.is_file():
+        raise HTTPException(404, "Attachment not found")
+    item = AttachmentSnapshot.model_validate(snapshot)
+    return resource_preview(path, item.media_type, page, thumbnail, expected_sha256=item.sha256)
 
 
 @router.get("/batches")

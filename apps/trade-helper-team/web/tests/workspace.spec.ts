@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 
 const baseURL = 'http://localhost:4173';
 const password = 'Pass-123';
-const pixels = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aEeoAAAAASUVORK5CYII=', 'base64');
+const pixels = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAGAAAABACAIAAABqVuVZAAABHUlEQVR4nO3boQ3CQBSA4UKwDIFBITEES1jhDII5SFAkzIHAdAU8YQFWYAEmQBzU0Z++A8X/qSbNe+LPpUnF9a63e6X3+i3vZCDmCQIGAgYCBgIGAgYCBgKDqqO03lch9WGTH7bHU2zDbrV8rjpfYhvSfPbbE5SidZrZcJ1mNlwnNtv7/F8sFdTJxotp4YbJaFi4oes58hsEDAQMBAwEDAQMBAwEDAQMBAwEDAQMBAwEDAQMBAwEDAQMBAwEDAQMBAwEDAQMBAwEDAQMBAwEDAQMBAwEDAQMBAwEDAQMBAwEDAQMBAz0vUD16y5BWHOXICxwl6BwQ7cTVBc0yrMljfJsSaPAbIerCP/JbxAwEDAQMBAwEDAQMBAwUNXuAUHdKv8NpvNVAAAAAElFTkSuQmCC', 'base64');
 
 test('administrator and employee use the resource workspace with isolated access', async ({ browser }, evidence) => {
   test.setTimeout(120000);
@@ -289,6 +289,88 @@ test('administrator and employee use the resource workspace with isolated access
   await receiver.setViewportSize({width:390,height:844});
   await expect.poll(() => receiver.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   await receiver.screenshot({path:evidence.outputPath('mailbox-controls-mobile.png'),animations:'disabled'});
+  // A real MIME fixture exercises the parser and private preview routes in the isolated database.
+  execFileSync('uv',['run','--locked','python','-'],{
+    cwd:new URL('../../server/',import.meta.url),
+    input:`
+from io import BytesIO
+from email.message import EmailMessage
+from PIL import Image
+from sqlalchemy import text
+from trade_helper_team.database import database
+from trade_helper_team.inbox_reader import parse_message
+from trade_helper_team.inbox_sync import IncomingMailbox,record
+with database().connect() as db:
+    mailbox=IncomingMailbox.model_validate(db.execute(text("""
+        select account_id,address,imap_host,username,encrypted_password,version from mailboxes
+        where address='sender@example.com'
+    """)).mappings().one())
+item=EmailMessage()
+item["From"]="Taylor <buyer@example.com>"
+item["Subject"]="Sample specifications · AW26"
+item.set_content("Original plain version")
+item.add_alternative('<html><head><style>.total{color:#983012;font-weight:bold}</style></head><body><h2>Sample request</h2><p>Dear team, please check the materials listed below.</p><table style="width:960px"><tr><th>Article</th><th>Colour</th><th>Quantity</th></tr><tr><td class="total" style="padding:6px;background-color:#eee" background="https://tracking.invalid/bg">CT-08</td><td>Ivory</td><td>100 m</td></tr></table><img src="https://tracking.invalid/pixel"><script>window.top.name="unsafe"</script><p>Regards,<br>Taylor</p></body></html>',subtype="html")
+with BytesIO() as out, Image.new("RGB",(480,280),"#f5f7fa") as one,Image.new("RGB",(480,280),"#cbd5e1") as two:
+    one.save(out,"PDF",save_all=True,append_images=[two])
+    item.add_attachment(out.getvalue(),maintype="application",subtype="pdf",filename="specifications.pdf")
+item.add_attachment(b"Sample A,100 m",maintype="text",subtype="plain",filename="notes.csv")
+item.add_attachment(b"file",maintype="application",subtype="octet-stream",filename="source.zip")
+record(mailbox,100,1,parse_message(item.as_bytes()))
+`});
+  let externalRequests=0;
+  await receiver.route('https://tracking.invalid/**',route=>{
+    externalRequests++;
+    expect(route.request().headers()['referer']).toBeUndefined();
+    return route.fulfill({contentType:'image/png',body:pixels});
+  });
+  await receiver.getByRole('tab',{name:'收件箱'}).click();
+  await receiver.getByRole('button',{name:'Sample specifications · AW26'}).click();
+  const incoming = receiver.getByRole('dialog',{name:'Sample specifications · AW26'});
+  const frame = receiver.frameLocator('iframe[title="邮件正文"]');
+  await expect(frame.getByText('CT-08')).toBeVisible();
+  await expect(frame.locator('script,img[src],link,form,[background]')).toHaveCount(0);
+  await expect(frame.getByText('CT-08')).toHaveCSS('border-top-width','0px');
+  await expect(frame.getByText('CT-08')).toHaveCSS('color','rgb(152, 48, 18)');
+  await expect(frame.getByText('CT-08')).toHaveCSS('background-color','rgb(238, 238, 238)');
+  await expect(frame.getByText('CT-08')).toHaveCSS('padding-left','6px');
+  const pdfThumb = incoming.getByRole('button',{name:'放大 specifications.pdf'});
+  await expect.poll(()=>pdfThumb.locator('img').evaluate(img=>(img as HTMLImageElement).naturalWidth)).toBe(128);
+  await expect(incoming.getByRole('button',{name:'预览',exact:true})).toHaveCount(2);
+  await expect(incoming.getByRole('link',{name:'下载',exact:true})).toHaveCount(3);
+  await expect(incoming).not.toHaveClass(/ant-zoom-enter/);
+  await expect(incoming.getByText('Taylor',{exact:true})).toBeInViewport();
+  await expect.poll(()=>frame.locator('body').evaluate(element=>element.scrollWidth<=document.documentElement.clientWidth)).toBe(true);
+  await receiver.screenshot({path:evidence.outputPath('inbox-detail-390.png'),animations:'disabled'});
+  expect(await receiver.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await incoming.getByText('纯文本',{exact:true}).click();
+  await expect(incoming.getByText('Original plain version')).toBeVisible();
+  await incoming.getByText('排版视图',{exact:true}).click();
+  if (mailViewport) await receiver.setViewportSize(mailViewport);
+  await expect(frame.getByText('CT-08')).toBeVisible();
+  await receiver.screenshot({path:evidence.outputPath('inbox-detail.png'),animations:'disabled'});
+  expect(externalRequests).toBe(0);
+  await incoming.getByRole('button',{name:'显示远程图片'}).click();
+  await expect(frame.locator('img[src]')).toHaveCount(1);
+  await expect.poll(()=>externalRequests).toBe(2);
+  await receiver.keyboard.press('Escape');
+  await expect(incoming).toBeHidden();
+  await receiver.getByRole('button',{name:'Sample specifications · AW26'}).click();
+  await expect(incoming.getByRole('button',{name:'显示远程图片'})).toBeVisible();
+  await expect(frame.locator('img[src],[background]')).toHaveCount(0);
+  await pdfThumb.click();
+  const pdfPreview=receiver.getByRole('dialog',{name:'specifications.pdf'});
+  await expect(pdfPreview.getByRole('img')).toBeVisible();
+  await pdfPreview.getByRole('button',{name:'下一页'}).click();
+  await expect(pdfPreview.getByText('2 / 2')).toBeVisible();
+  await receiver.keyboard.press('Escape');
+  await expect(pdfPreview).toBeHidden();
+  await incoming.getByRole('button',{name:'预览',exact:true}).last().click();
+  await expect(receiver.getByText('Sample A,100 m')).toBeVisible();
+  await receiver.keyboard.press('Escape');
+  await expect(receiver.getByText('Sample A,100 m')).toBeHidden();
+  await receiver.keyboard.press('Escape');
+  await expect(incoming).toBeHidden();
+  expect(externalRequests).toBe(2);
   if (mailViewport) await receiver.setViewportSize(mailViewport);
   await receiver.getByRole('tab', { name: '撰写邮件' }).click();
   const matchesTag = receiver.waitForResponse((response) => {
@@ -308,6 +390,14 @@ test('administrator and employee use the resource workspace with isolated access
   await expect(picker.getByText('第 2 页')).toBeVisible();
   await picker.getByRole('searchbox', { name: '搜索附件' }).fill('public');
   await picker.getByRole('searchbox', { name: '搜索附件' }).press('Enter');
+  const thumb = (name: string) => receiver.getByRole('button', {name:'放大 '+name,exact:true});
+  await expect(thumb('public.png').locator('img')).toHaveJSProperty('naturalWidth',96);
+  await thumb('public.png').click();
+  const photo = receiver.getByRole('dialog',{name:'public.png'});
+  await expect(photo.getByRole('img')).toBeVisible();
+  await receiver.keyboard.press('Escape');
+  await expect(photo).toBeHidden();
+  await expect(picker.getByRole('checkbox',{name:'public.png'})).not.toBeChecked();
   await picker.getByRole('checkbox', { name: 'public.png' }).check();
   await picker.getByText('个人资源', { exact: true }).click();
   await picker.getByRole('searchbox', { name: '搜索附件' }).fill('private');
@@ -319,6 +409,23 @@ test('administrator and employee use the resource workspace with isolated access
   await picker.getByRole('button', { name: '确认选择' }).click();
   await expect(receiver.getByRole('button', { name: '移除 public.png' })).toBeVisible();
   await expect(receiver.getByRole('button', { name: '移除 private.png' })).toBeVisible();
+  await expect(picker).toBeHidden();
+  await expect(thumb('private.png').locator('img')).toHaveJSProperty('naturalWidth',96);
+  await receiver.getByLabel('本地上传附件').setInputFiles({name:'local.png',mimeType:'image/png',buffer:pixels});
+  await expect(thumb('local.png').locator('img')).toHaveJSProperty('naturalWidth',96);
+  await receiver.getByRole('button',{name:'AI 助手',exact:true}).click();
+  const ai = receiver.getByRole('dialog',{name:'AI 邮件草稿'});
+  await expect(ai.locator('.attachment-thumb img')).toHaveCount(3);
+  await expect(ai.locator('.attachment-thumb img').first()).toHaveJSProperty('naturalWidth',96);
+  await expect(ai).not.toHaveClass(/ant-zoom-enter/);
+  await ai.screenshot({path:evidence.outputPath('assistant-attachments.png'),animations:'disabled'});
+  await ai.getByRole('button',{name:'放大 public.png'}).click();
+  await expect(photo.getByRole('img')).toBeVisible();
+  await receiver.keyboard.press('Escape');
+  await expect(photo).toBeHidden();
+  await receiver.keyboard.press('Escape');
+  await expect(ai).toBeHidden();
+  await receiver.getByRole('button',{name:'移除 local.png'}).click();
   await receiver.getByLabel('预约发送时间').fill('2035-01-02T14:30');
   await receiver.getByRole('button', { name: '保存草稿' }).click();
   await expect(receiver.getByText('草稿已保存')).toBeVisible();
@@ -327,6 +434,7 @@ test('administrator and employee use the resource workspace with isolated access
     headers: catalogHeaders,
   })).status()).toBe(204);
   await receiver.getByRole('tab', { name: '草稿', exact: true }).click();
+  await expect(receiver.locator('.attachment-strip img').first()).toHaveJSProperty('naturalWidth',96);
   await receiver.getByRole('button', { name: '样品报价 · {{company}}' }).click();
   await expect(receiver.getByRole('button', { name: '移除 public.png' })).toBeVisible();
   await receiver.getByRole('button', { name: '逐封预览' }).click();
@@ -335,6 +443,7 @@ test('administrator and employee use the resource workspace with isolated access
   await expect(preview.getByText('样品报价 · 华海样品')).toBeVisible();
   await expect(preview.getByText(/Trade Helper 样品组/)).toBeVisible();
   await receiver.screenshot({ path: evidence.outputPath('mail-preview-signature.png'), animations: 'disabled' });
+  await expect(preview.locator('.attachment-thumb img').first()).toHaveJSProperty('naturalWidth',96);
   await expect(preview.getByText(/public.png/)).toBeVisible();
   await expect(preview.getByText(/private.png/)).toBeVisible();
   await preview.getByRole('button', { name: '确认发送' }).click();
@@ -345,6 +454,9 @@ test('administrator and employee use the resource workspace with isolated access
   await expect(receiver.getByRole('row', { name: /2035/ }).getByText('buyer@example.com')).toBeVisible();
   await receiver.screenshot({ path: evidence.outputPath('employee-outbox.png'), animations: 'disabled' });
   await receiver.getByRole('button', { name: /2035/ }).click();
+  const outboxDetail = receiver.getByRole('dialog',{name:'投递详情'});
+  await outboxDetail.locator('details.mail-preview summary').first().click();
+  await expect(outboxDetail.locator('details.mail-preview .attachment-thumb img').first()).toHaveJSProperty('naturalWidth',96);
   await receiver.getByRole('button', { name: '取消本批未发送邮件' }).click();
   await expect(receiver.getByText('已取消')).toBeVisible();
 

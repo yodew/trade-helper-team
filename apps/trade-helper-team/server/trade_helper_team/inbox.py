@@ -1,11 +1,14 @@
 """Employee-only inbox and attachment access."""
 
+import imaplib
 from datetime import datetime
+from pathlib import Path
 from typing import Annotated
 from uuid import UUID
 
+from cryptography.exceptions import InvalidTag
 from fastapi import APIRouter, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
@@ -15,6 +18,11 @@ from .customer_models import Company, Contact, Customer, CustomerFields, Market
 from .customers import insert_customer, owned_customer, store_contacts
 from .database import database
 from .delivery_rules import lock_contact_address
+from .inbox_layout import LAYOUT_VERSION
+from .inbox_preview import preview_response
+from .inbox_sync import IncomingMailbox, fetch_one, select_mailbox
+from .mail_connection import imap_transport
+from .mail_crypto import open_password
 from .mailboxes import mail_employee
 from .resource_storage import resource_path
 
@@ -44,9 +52,11 @@ class IncomingSummary(BaseModel):
 
 
 class IncomingDetail(IncomingSummary):
-    """Plain text, attachments and private customer matches."""
+    """Original text, display layout, attachments and private customer matches."""
 
     body: str
+    formatted_body: str | None
+    layout_outdated: bool = False
     attachments: tuple[IncomingAttachment, ...]
     customers: tuple[UUID, ...]
 
@@ -68,7 +78,7 @@ def detail(
     row = (
         connection.execute(
             text("""
-            SELECT id,sender,sender_name,subject,received_at,body,attachments FROM inbox_messages
+            SELECT id,sender,sender_name,subject,received_at,body,formatted_body,attachments FROM inbox_messages
             WHERE id=:id AND account_id=:actor
         """),
             {"id": message_id, "actor": account_id},
@@ -89,7 +99,8 @@ def detail(
         .scalars()
         .all()
     )
-    return IncomingDetail.model_validate(dict(row) | {"customers": customers})
+    outdated = bool(row["formatted_body"] and not row["formatted_body"].startswith(LAYOUT_VERSION))
+    return IncomingDetail.model_validate(dict(row) | {"customers": customers, "layout_outdated": outdated})
 
 
 @router.get("")
@@ -132,19 +143,86 @@ def sync_status(session: SessionCookie = None) -> SyncState | None:
 
 @router.get("/{message_id}")
 def message_detail(message_id: UUID, session: SessionCookie = None) -> IncomingDetail:
-    """Show inbox content as plain text and link matching owned customers."""
+    """Show inert inbox content and matching owned customers."""
     with database().connect() as connection:
         actor = mail_employee(connection, session)
         return detail(connection, actor.id, message_id)
 
 
-@router.get("/{message_id}/attachments/{attachment_id}")
-def download_attachment(
-    message_id: UUID,
-    attachment_id: UUID,
-    session: SessionCookie = None,
-) -> FileResponse:
-    """Download an opaque inbox attachment only through its authorized message."""
+@router.post("/{message_id}/layout")
+def restore_layout(
+    message_id: UUID, session: SessionCookie = None, csrf: CsrfHeader = None
+) -> IncomingDetail:
+    """Fetch only a legacy message's missing layout without moving the sync cursor."""
+    with database().connect() as connection:
+        actor = mail_employee(connection, session, csrf, write=True)
+        original = detail(connection, actor.id, message_id)
+        if original.formatted_body is not None and not original.layout_outdated:
+            return original
+        row = (
+            connection.execute(
+                text("""
+            SELECT i.mailbox_key,i.uid_validity,i.uid,i.message_id,m.account_id,m.address,
+                   m.imap_host,m.username,m.encrypted_password,m.version
+            FROM inbox_messages i JOIN mailboxes m ON m.account_id=i.account_id
+            WHERE i.account_id=:account AND i.id=:id
+        """),
+                {"account": actor.id, "id": message_id},
+            )
+            .mappings()
+            .one_or_none()
+        )
+    if row is None:
+        raise HTTPException(409, "Mailbox unavailable")
+    mailbox = IncomingMailbox.model_validate(row)
+    if row["mailbox_key"] != mailbox.key:
+        raise HTTPException(409, "Mailbox changed")
+    try:
+        password = open_password(actor.id, mailbox.encrypted_password)
+        with imap_transport(mailbox.imap_host) as server:
+            server.login(mailbox.username, password)
+            if select_mailbox(server) != row["uid_validity"]:
+                raise HTTPException(409, "Mailbox changed")
+            incoming, _ = fetch_one(server, row["uid"])
+    except (InvalidTag, KeyError, OSError, ValueError, imaplib.IMAP4.error):
+        raise HTTPException(502, "Original message unavailable") from None
+    if (
+        incoming is None
+        or incoming.message_id != row["message_id"]
+        or incoming.sender != original.sender
+    ):
+        raise HTTPException(409, "Original message changed")
+    if original.formatted_body and not incoming.formatted_body:
+        raise HTTPException(409, "Original layout unavailable")
+    with database().begin() as connection:
+        current = mail_employee(connection, session, csrf, write=True)
+        updated = connection.execute(
+            text("""
+            UPDATE inbox_messages i SET formatted_body=:layout FROM mailboxes m
+            WHERE i.id=:id AND i.account_id=:actor AND m.account_id=i.account_id
+              AND m.version=:version AND i.mailbox_key=:key AND i.uid_validity=:validity
+              AND i.uid=:uid AND i.formatted_body IS NOT DISTINCT FROM :old
+        """),
+            {
+                "layout": incoming.formatted_body,
+                "old": original.formatted_body,
+                "id": message_id,
+                "actor": current.id,
+                "version": mailbox.version,
+                "key": mailbox.key,
+                "validity": row["uid_validity"],
+                "uid": row["uid"],
+            },
+        )
+        result = detail(connection, current.id, message_id)
+        if not updated.rowcount and (result.formatted_body is None or result.layout_outdated):
+            raise HTTPException(409, "Mailbox changed")
+        return result
+
+
+def owned_attachment(
+    message_id: UUID, attachment_id: UUID, session: SessionCookie
+) -> tuple[Path, IncomingAttachment]:
     with database().connect() as connection:
         actor = mail_employee(connection, session)
         message = detail(connection, actor.id, message_id)
@@ -154,6 +232,29 @@ def download_attachment(
     path = resource_path(attachment_id)
     if item is None or not path.is_file():
         raise HTTPException(404, "Attachment not found")
+    return path, item
+
+
+@router.get("/{message_id}/attachments/{attachment_id}/preview")
+def preview_attachment(
+    message_id: UUID,
+    attachment_id: UUID,
+    page: Annotated[int, Query(ge=1)] = 1,
+    thumbnail: bool = False,
+    session: SessionCookie = None,
+) -> Response:
+    path, item = owned_attachment(message_id, attachment_id, session)
+    return preview_response(path, item.name, page, thumbnail)
+
+
+@router.get("/{message_id}/attachments/{attachment_id}")
+def download_attachment(
+    message_id: UUID,
+    attachment_id: UUID,
+    session: SessionCookie = None,
+) -> FileResponse:
+    """Download an opaque inbox attachment only through its authorized message."""
+    path, item = owned_attachment(message_id, attachment_id, session)
     return FileResponse(
         path,
         media_type="application/octet-stream",
