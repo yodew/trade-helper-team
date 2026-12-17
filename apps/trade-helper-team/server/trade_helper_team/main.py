@@ -73,6 +73,8 @@ if frontend:
 
     @app.get("/", include_in_schema=False)
     @app.get("/login", include_in_schema=False)
+    @app.get("/profile", include_in_schema=False)
+    @app.get("/help", include_in_schema=False)
     @app.get("/setup", include_in_schema=False)
     @app.get("/reset", include_in_schema=False)
     @app.get("/employees", include_in_schema=False)

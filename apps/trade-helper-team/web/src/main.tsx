@@ -13,6 +13,7 @@ import { Mail } from './mail';
 import { Employees } from './employees';
 import { AiConnection } from './ai-connection';
 import { SystemStatus } from './system';
+import { Help } from './help';
 import { ResourceLibrary } from './resources';
 import 'antd/dist/reset.css';
 import './styles.css';
@@ -85,11 +86,13 @@ function Workspace() {
       </>}
       <NavLink to="/resources/public">公共资源</NavLink>
       {!admin && <NavLink to="/resources/private">个人资源</NavLink>}
+      <NavLink to="/help">使用文档</NavLink>
       {admin && <><NavLink to="/system">系统状态</NavLink><NavLink to="/ai-connection">AI 连接</NavLink></>}
     </nav>
     <main id="main-content" className="content" tabIndex={-1}>
       <Routes>
         {admin && <Route path="/employees" element={<Employees />} />}
+        <Route path="/help" element={<Help admin={admin} />} />
         <Route path="/customers" element={<Customers key="customers" admin={admin} />} />
         {admin && <Route path="/leads" element={<Leads />} />}
         {admin && <Route path="/system" element={<SystemStatus />} />}

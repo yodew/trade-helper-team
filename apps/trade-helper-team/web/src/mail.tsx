@@ -443,7 +443,8 @@ export function Mail() {
   const inboxId = params.get('inbox');
   const preselected = recipientSchema.safeParse(useLocation().state);
   const [recipient, setRecipient] = useState(preselected.success ? preselected.data : null);
-  const [tab, setTab] = useState(batchId ? 'outbox' : inboxId ? 'inbox' : 'compose');
+  const [tab, setTab] = useState(batchId ? 'outbox' : inboxId || params.get('tab') === 'inbox' ? 'inbox' :
+    params.get('tab') === 'settings' ? 'settings' : 'compose');
   const [draft, setDraft] = useState<Draft | null>(null);
   const [reply, setReply] = useState<Reply | null>(null);
   const [composeKey, setComposeKey] = useState(0);

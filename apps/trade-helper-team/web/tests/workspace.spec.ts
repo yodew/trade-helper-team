@@ -47,6 +47,20 @@ test('administrator and employee use the resource workspace with isolated access
   await expect(employee.getByRole('link', { name: '员工管理' })).toHaveCount(0);
 
   await employee.bringToFront();
+  await employee.getByRole('link', { name: '使用文档' }).click();
+  await expect(employee.getByText('员工指南')).toBeVisible();
+  await expect(employee.getByRole('button', { name: 'AI 连接与模型' })).toHaveCount(0);
+  await employee.getByLabel('搜索使用文档').fill('STARTTLS');
+  await expect(employee.getByRole('heading', {name:'配置邮箱与测试收发'})).toBeVisible();
+  await employee.getByLabel('搜索使用文档').clear();
+  await employee.getByRole('button', {name:'AI 助手写邮件'}).click();
+  await employee.reload();
+  await expect(employee.getByRole('heading', {name:'AI 助手写邮件'})).toBeVisible();
+  expect(await employee.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  await employee.screenshot({path:evidence.outputPath('help-390.png'), animations:'disabled', fullPage:true});
+  await employee.getByRole('button', {name:'配置邮箱与测试收发'}).click();
+  await employee.getByRole('link', {name:'打开「邮箱设置」'}).click();
+  await expect(employee.getByRole('tab', {name:'邮箱设置', selected:true})).toBeVisible();
   await employee.getByRole('link', { name: '个人资源' }).click();
   await employee.getByRole('button', { name: '上传资源' }).click();
   const upload = employee.getByRole('dialog', { name: '上传资源' });
@@ -340,6 +354,11 @@ test('administrator and employee use the resource workspace with isolated access
   await expect(employeeRow.getByText('已停用')).toBeVisible();
   await employee.reload();
   await expect(employee.getByRole('heading', { name: '登录工作区' })).toBeVisible();
+  await admin.getByRole('link', {name:'使用文档'}).click();
+  await expect(admin.getByText('管理员指南')).toBeVisible();
+  await admin.getByRole('button', {name:'AI 连接与模型'}).click();
+  await expect(admin.getByRole('link', {name:'打开「AI 连接」'})).toBeVisible();
+  await admin.screenshot({path:evidence.outputPath('help-1440.png'), animations:'disabled'});
   await admin.getByRole('link', { name: '系统状态' }).click();
   await expect(admin.getByRole('heading', {name:'外部访问地址'})).toBeVisible();
   await expect(admin.getByRole('heading', { name: '系统状态' })).toBeVisible();
