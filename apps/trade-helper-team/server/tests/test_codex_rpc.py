@@ -9,7 +9,7 @@ from pydantic import ValidationError
 from websockets.asyncio.server import ServerConnection, serve
 
 from trade_helper_team.assistant_models import Evidence, LeadProgressKind, LeadResult
-from trade_helper_team.codex_rpc import run_turn
+from trade_helper_team.codex_rpc import discover_models, run_turn
 
 
 def test_app_server_validates_context_and_observes_search(
@@ -39,7 +39,7 @@ def test_app_server_validates_context_and_observes_search(
         assert thread["params"]["model"] == "test-model"
         assert "cwd" not in thread["params"]
         await socket.send(
-            json.dumps({"id": thread["id"], "result": {"thread": {"id": "thread1"}}})
+            json.dumps({"id": thread["id"], "result": {"thread": {"id": "thread1"}, "model": "served-model"}})
         )
 
         turn = json.loads(await socket.recv())
@@ -97,6 +97,7 @@ def test_app_server_validates_context_and_observes_search(
             monkeypatch.setenv("TRADE_HELPER_CODEX_URL", f"ws://127.0.0.1:{port}")
             result = await run_turn("search", LeadResult.model_json_schema(), cancelled, progress=record)
             assert result.output == '{"candidates":[]}'
+            assert result.model == "served-model"
             assert result.searched
             assert result.thread_id == "thread1"
             assert result.turn_id == "turn1"
@@ -124,3 +125,45 @@ def test_lead_evidence_rejects_invalid_values_after_generation(
         Evidence.model_validate(
             {"url": url, "checked_at": checked_at, "explanation": "Example"}
         )
+
+
+def test_model_catalog_filters_hidden_models_and_uses_configured_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("TRADE_HELPER_CODEX_TOKEN_FILE", raising=False)
+
+    async def peer(socket: ServerConnection) -> None:
+        async def respond(method: str, result: dict) -> dict:
+            message = json.loads(await socket.recv())
+            assert message["method"] == method
+            await socket.send(json.dumps({"id": message["id"], "result": result}))
+            return message["params"]
+
+        await respond("initialize", {})
+        assert json.loads(await socket.recv())["method"] == "initialized"
+        params = await respond("model/list", {
+            "data": [
+                {"id": "first", "isDefault": True, "inputModalities": ["text"]},
+                {"model": "secret", "hidden": True},
+            ],
+            "nextCursor": "next",
+        })
+        assert params["includeHidden"] is False
+        params = await respond("model/list", {
+            "data": [{"id": "alias", "model": "second", "inputModalities": ["text", "image"]}]
+        })
+        assert params["cursor"] == "next"
+        await respond("config/read", {"config": {"model": "second", "private": "secret"}})
+
+    async def verify() -> None:
+        async with serve(peer, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            monkeypatch.setenv("TRADE_HELPER_CODEX_URL", f"ws://127.0.0.1:{port}")
+            catalog = await discover_models()
+            assert catalog.default == "second"
+            assert [(item.id, item.images) for item in catalog.models] == [
+                ("first", False), ("second", True)
+            ]
+            assert "secret" not in catalog.model_dump_json()
+
+    anyio.run(verify)

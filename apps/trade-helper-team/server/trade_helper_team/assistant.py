@@ -4,15 +4,30 @@ import json
 from typing import Annotated
 from uuid import UUID, uuid4
 
+import anyio
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
-from .accounts import CsrfHeader, SessionCookie, current_account, require_admin
+from .accounts import CsrfHeader, SessionCookie, audit, current_account, require_admin
 from .assistant_attachments import MailAttachment
-from .assistant_models import DraftTask, Job, Kind, LeadJob, LeadJobPage, LeadProgress, LeadTask
-from .codex_rpc import configured_endpoint, configured_model
+from .assistant_models import (
+    DraftTask,
+    Job,
+    Kind,
+    LeadJob,
+    LeadJobPage,
+    LeadProgress,
+    LeadTask,
+)
+from .codex_rpc import (
+    AssistantProtocolError,
+    ModelCatalog,
+    configured_endpoint,
+    configured_model,
+    discover_models,
+)
 from .database import database
 from .mail_models import MailComposition
 from .mail_queue import attachments_for
@@ -21,18 +36,25 @@ from .mailboxes import mail_employee
 router = APIRouter(prefix="/api/v1/assistant")
 
 
+def selected_model(connection: Connection) -> str | None:
+    return connection.execute(
+        text("SELECT assistant_model FROM operations_control WHERE id=1")
+    ).scalar_one()
+
+
 def enqueue(connection: Connection, actor: UUID, kind: Kind, payload: str) -> Job:
     """Persist an authorized job before returning its identifier."""
     row = (
         connection.execute(
             text("""
-            INSERT INTO assistant_jobs(id,account_id,kind,payload,lead_criteria)
-            VALUES (:id,:actor,:kind,CAST(:payload AS jsonb),CAST(:criteria AS jsonb))
+            INSERT INTO assistant_jobs(id,account_id,kind,payload,lead_criteria,requested_model)
+            VALUES (:id,:actor,:kind,CAST(:payload AS jsonb),CAST(:criteria AS jsonb),:model)
             RETURNING id,kind,status,reason,created_at
         """),
             {
                 "id": uuid4(), "actor": actor, "kind": kind, "payload": payload,
                 "criteria": payload if kind == "leads" else None,
+                "model": selected_model(connection) or configured_model(),
             },
         )
         .mappings()
@@ -153,12 +175,65 @@ def search_leads(
         return enqueue(connection, actor.id, "leads", fields.model_dump_json())
 
 
+class ModelChoice(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    model: str | None = Field(min_length=1, max_length=128)
+
+
+class ConnectionSettings(BaseModel):
+    endpoint: str | None
+    model: str | None
+    override: str | None
+    deployment_model: str | None
+    catalog: ModelCatalog | None
+
+
+def current_catalog() -> ModelCatalog | None:
+    if not configured_endpoint():
+        return None
+    try:
+        return anyio.run(discover_models)
+    except (AssistantProtocolError, OSError, ValueError):
+        return None
+
+
 @router.get("/connection")
-def connection_settings(session: SessionCookie = None) -> dict[str, str | None]:
-    """Show the selected provider and connection address without credentials."""
+def connection_settings(session: SessionCookie = None) -> ConnectionSettings:
+    """Report the team choice even if the provider is temporarily offline."""
     with database().connect() as connection:
         require_admin(current_account(connection, session))
-    return {"endpoint": configured_endpoint(), "model": configured_model()}
+        override = selected_model(connection)
+    catalog = current_catalog()
+    return ConnectionSettings(
+        endpoint=configured_endpoint(),
+        model=override or configured_model() or (catalog.default if catalog else None),
+        override=override,
+        deployment_model=configured_model(),
+        catalog=catalog,
+    )
+
+
+@router.put("/connection/model", status_code=204)
+def set_model(
+    choice: ModelChoice, session: SessionCookie = None, csrf: CsrfHeader = None
+) -> None:
+    """Change the team default without editing the shared Codex configuration."""
+    with database().connect() as connection:
+        require_admin(current_account(connection, session, csrf, write=True))
+    if choice.model is not None:
+        catalog = current_catalog()
+        if catalog is None:
+            raise HTTPException(503, "Model catalog unavailable")
+        if not any(item.id == choice.model for item in catalog.models):
+            raise HTTPException(422, "Unknown or unavailable model")
+    with database().begin() as connection:
+        actor = current_account(connection, session, csrf, write=True)
+        require_admin(actor)
+        connection.execute(
+            text("UPDATE operations_control SET assistant_model=:model WHERE id=1"),
+            {"model": choice.model},
+        )
+        audit(connection, actor.id, actor.id, "change_assistant_model")
 
 
 @router.get("/connection-check")
@@ -170,7 +245,7 @@ def latest_connection_check(session: SessionCookie = None) -> Job | None:
         row = (
             connection.execute(
                 text("""
-                SELECT id,kind,created_at,
+                SELECT id,kind,created_at,actual_model,
                     CASE WHEN status='queued' AND created_at < now()-interval '5 minutes'
                         THEN 'failed' ELSE status END AS status,
                     CASE WHEN status='queued' AND created_at < now()-interval '5 minutes'
@@ -311,10 +386,10 @@ def retry_leads(
             connection.execute(
                 text("""
                 UPDATE assistant_jobs SET status='queued',reason=NULL,thread_id=NULL,turn_id=NULL,
-                    result=NULL,payload=lead_criteria
+                    result=NULL,payload=lead_criteria,requested_model=:model,actual_model=NULL
                 WHERE id=:id RETURNING id,kind,status,reason,created_at
             """),
-                {"id": job_id},
+                {"id": job_id, "model": selected_model(connection) or configured_model()},
             )
             .mappings()
             .one()

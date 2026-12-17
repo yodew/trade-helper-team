@@ -13,15 +13,17 @@ const results = {
   cancelled: { type: 'warning', message: '测试已取消。' },
 } as const;
 
-const serverCommands = `codex login status
+const commandsFor = (address: string) => `codex login status
 mkdir -p "$HOME/.trade-helper-codex-work"
-bash ops/start-codex-app-server.sh ws://127.0.0.1:4500 "$HOME/.trade-helper-codex-work"`;
+bash ops/start-codex-app-server.sh ${address} "$HOME/.trade-helper-codex-work"`;
 
 function Commands({ children }: { readonly children: string }) {
   return <pre className="codex-commands">{children}</pre>;
 }
 
-export function CodexGuide() {
+export function CodexGuide({ endpoint }: { readonly endpoint: string | null }) {
+  const local = endpoint?.startsWith('ws://127.0.0.1:') ? new URL(endpoint).origin : null;
+  const example = local ?? 'ws://127.0.0.1:4500';
   const client = useQueryClient();
   const check = useQuery({
     queryKey: checkKey,
@@ -57,20 +59,23 @@ export function CodexGuide() {
     <p>会调用一次模型，使用固定测试内容，无需邮件或客户资料。</p>
     <div aria-live="polite">
       {error && <Alert type="error" message={errorText(error)} showIcon />}
-      {!error && result && <Alert type={result.type} message={message} showIcon />}
+      {!error && result && <Alert type={result.type} message={message} showIcon
+        description={job && !busy ? <span>上次测试提交于 {new Date(job.created_at).toLocaleString('zh-CN')}
+          {job.actual_model && <> · 实际模型 <strong>{job.actual_model}</strong></>}
+        </span> : undefined} />}
       {!error && !job && !check.isPending && <p>尚未测试。</p>}
     </div>
     <Collapse items={[
       { key: 'start', label: '启动 Codex App Server', children: <>
         <p>在部署主机上使用专用 Codex 账号。登录后，从包含 ops 目录的安装包执行以下命令，并保持进程运行。</p>
-        <Commands>{serverCommands}</Commands>
-        <p>4500 是示例端口，可替换为可用端口。</p>
+        <Commands>{commandsFor(example)}</Commands>
+        <p>{local ? '示例沿用当前本机地址。已运行的服务无需重复启动。' : '4500 是示例端口，请采用部署主机实际监听的端口。'} 使用认证时，需在命令末尾追加原令牌文件路径。</p>
       </> },
       { key: 'config', label: '建立连接：地址与认证', children: <>
         <dl>
-          <dt><code>TRADE_HELPER_CODEX_URL</code></dt><dd>同机原生部署用 <code>ws://127.0.0.1:4500</code>。跨主机或 Ubuntu Compose 部署用 worker 可访问的 <code>wss://</code> 地址。</dd>
-          <dt><code>TRADE_HELPER_CODEX_MODEL</code></dt><dd>可选。指定当前 Codex 账号可用的模型标识。留空使用 App Server 默认模型。</dd>
-          <dt><code>TRADE_HELPER_CODEX_TOKEN_FILE</code></dt><dd>可选的连接令牌文件。服务端启用 WebSocket 认证时填写，由 worker 读取文件。</dd>
+          <dt><code>TRADE_HELPER_CODEX_URL</code></dt><dd>同机原生部署用 <code>{example}</code>。跨主机或 Ubuntu Compose 部署用 Web 和 worker 均可访问的 <code>wss://</code> 地址。</dd>
+          <dt><code>TRADE_HELPER_CODEX_MODEL</code></dt><dd>可选的部署默认模型。团队未指定模型时使用该值，留空跟随 App Server。</dd>
+          <dt><code>TRADE_HELPER_CODEX_TOKEN_FILE</code></dt><dd>可选的连接令牌文件。服务端启用 WebSocket 认证时填写，由 Web 和 worker 在服务端读取。</dd>
         </dl>
         <p>macOS 在部署终端设置变量后重新执行 <code>./install.sh</code>。Ubuntu 写入安装生成的 <code>compose.env</code>，再用原 Compose 参数重建 Web 和 worker。配置完成后，点击「测试连接」。</p>
       </> },

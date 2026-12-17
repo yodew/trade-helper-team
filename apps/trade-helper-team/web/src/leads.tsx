@@ -9,7 +9,7 @@ export const jobSchema = z.object({
   id: z.uuid(), kind: z.enum(['mail', 'leads', 'connection_check']),
   status: z.enum(['queued', 'running', 'succeeded', 'failed', 'cancelled']),
   reason: z.string().nullable(), created_at: z.string(), can_retry: z.boolean().default(false),
-  attachment_note: z.string().nullish(),
+  attachment_note: z.string().nullish(), actual_model: z.string().nullish(),
 });
 const criteriaSchema = z.object({
   product: z.string(), market: z.string(), customer_type: z.string(),

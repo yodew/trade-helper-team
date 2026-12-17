@@ -112,7 +112,8 @@ h1 { margin:0; font-size:24px; font-weight:650; line-height:1.3; }
 
 .ai-provider { margin-bottom: 16px; }
 .ai-provider h2.ant-typography { font-size: 20px; }
-.ai-provider .ant-radio-group { margin-bottom: 12px; }
+.ai-provider .ant-descriptions-item-content { overflow-wrap:anywhere; }
+.ai-provider .model-controls + p,.codex-guide .ant-space + p { margin:8px 0 12px; }
 .ai-provider code { overflow-wrap: anywhere; }
 .lead-pager { align-items: center; }
 .muted-text { color: var(--muted); }
@@ -145,3 +146,7 @@ h1 { margin:0; font-size:24px; font-weight:650; line-height:1.3; }
   .ant-modal.workspace-detail { width:100% !important; max-width:100%; top:0; margin:0; padding:0; }
   .workspace-detail .ant-modal-container { min-height:100dvh; border-radius:0; }
 }
+
+.model-label { display:block; font-weight:600; margin:12px 0 6px; }
+.model-controls { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; }
+.model-controls .ant-select { min-width:0; width:100%; }

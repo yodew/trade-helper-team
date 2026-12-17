@@ -11,7 +11,12 @@ from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
-from .assistant_attachments import AttachmentInputError, MailAttachment, TurnInput, attachment_inputs
+from .assistant_attachments import (
+    AttachmentInputError,
+    MailAttachment,
+    TurnInput,
+    attachment_inputs,
+)
 from .assistant_models import (
     ConnectionCheck,
     DraftSuggestion,
@@ -37,6 +42,7 @@ class Work(BaseModel):
     account_id: UUID
     kind: Kind
     payload: dict[str, object]
+    requested_model: str | None = None
 
 
 def claim(connection: Connection) -> Work | None:
@@ -54,7 +60,7 @@ def claim(connection: Connection) -> Work | None:
                 SELECT j.id FROM assistant_jobs AS j JOIN accounts AS a ON a.id=j.account_id
                 WHERE j.status='queued' AND a.is_active
                 ORDER BY j.created_at,j.id LIMIT 1 FOR UPDATE OF j SKIP LOCKED
-            ) RETURNING id,account_id,kind,payload
+            ) RETURNING id,account_id,kind,payload,requested_model
         """),
         )
         .mappings()
@@ -159,13 +165,13 @@ def save_result(work: Work, result: RunResult) -> None:
                 )
         connection.execute(
             text("""
-                UPDATE assistant_jobs SET status='succeeded',thread_id=:thread,turn_id=:turn,
+                UPDATE assistant_jobs SET status='succeeded',thread_id=:thread,turn_id=:turn,actual_model=:model,
                     payload='{}'::jsonb,
                     result=CASE WHEN CAST(:note AS text) IS NULL THEN result
                         ELSE jsonb_build_object('attachment_note', CAST(:note AS text)) END
                 WHERE id=:id
             """),
-            {"id": work.id, "thread": result.thread_id, "turn": result.turn_id, "note": attachment_note},
+            {"id": work.id, "thread": result.thread_id, "turn": result.turn_id, "note": attachment_note, "model": result.model},
         )
 
 
@@ -237,6 +243,7 @@ async def execute(work: Work) -> None:
             template + "\n" + json.dumps(payload, ensure_ascii=False),
             schema,
             cancelled,
+            model=work.requested_model,
             progress=progress if lead_job else None,
             attachment_input=media or None,
         )

@@ -348,6 +348,26 @@ test('administrator and employee use the resource workspace with isolated access
   await admin.getByRole('link', { name: 'AI 连接', exact: true }).click();
   const guide = admin.getByRole('region', { name: 'Codex App Server' });
   await expect(admin.getByText('App Server 默认模型')).toBeVisible();
+  let override: string | null = null;
+  await admin.route('**/api/v1/assistant/connection', route => route.fulfill({ json: {
+    endpoint:'ws://127.0.0.1:19821', model:override ?? 'qa-default', override, deployment_model:null,
+    catalog:{default:'qa-default', models:[{id:'qa-model', label:'QA model', images:true}]},
+  }}));
+  await admin.route('**/api/v1/assistant/connection/model', route => {
+    override = route.request().postDataJSON().model;
+    return route.fulfill({status:204});
+  });
+  await admin.getByRole('button', {name:'刷新模型'}).click();
+  await expect(admin.locator('.ai-provider strong').first()).toHaveText('qa-default');
+  await admin.locator('.model-controls .ant-select').click();
+  await admin.getByText('QA model', {exact:true}).last().click();
+  await admin.getByRole('button', {name:'保存模型'}).click();
+  await expect(admin.getByText('团队指定')).toBeVisible();
+  await expect(admin.locator('.ai-provider strong').first()).toHaveText('qa-model');
+  await admin.locator('.model-controls .ant-select').click();
+  await admin.getByText('跟随默认设置 · qa-default', {exact:true}).last().click();
+  await admin.getByRole('button', {name:'保存模型'}).click();
+  await expect(admin.locator('.ai-provider strong').first()).toHaveText('qa-default');
   await guide.getByRole('button', { name: '启动 Codex App Server' }).click();
   await expect(guide.getByText(/start-codex-app-server.sh ws:/)).toBeVisible();
   await guide.getByRole('button', { name: '测试连接' }).click();

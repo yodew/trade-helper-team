@@ -15,19 +15,28 @@ from sqlalchemy import text
 from starlette.testclient import TestClient
 
 from trade_helper_team.admin_setup import digest
-from trade_helper_team.assistant_attachments import AttachmentInputError, MailAttachment, attachment_inputs
+from trade_helper_team.assistant_attachments import (
+    AttachmentInputError,
+    MailAttachment,
+    attachment_inputs,
+)
 from trade_helper_team.assistant_models import LeadProgressEvent
-from trade_helper_team.assistant_worker import Work, fail, record_lead_progress, save_result
-from trade_helper_team.codex_rpc import RunResult
+from trade_helper_team.assistant_worker import (
+    Work,
+    fail,
+    record_lead_progress,
+    save_result,
+)
+from trade_helper_team.capacity import sample
+from trade_helper_team.codex_rpc import ModelCatalog, ModelOption, RunResult
 from trade_helper_team.database import database
 from trade_helper_team.inbox_reader import parse_message
 from trade_helper_team.inbox_sync import IncomingMailbox, record
 from trade_helper_team.legacy_import import Mapping, execute
 from trade_helper_team.mail_crypto import open_password
-from trade_helper_team.capacity import sample
-from trade_helper_team.operations import heartbeat
 from trade_helper_team.mail_worker import Result, build_message, claim, finish_delivery
 from trade_helper_team.main import app
+from trade_helper_team.operations import heartbeat
 from trade_helper_team.queue_control import apply
 
 pytestmark = pytest.mark.skipif(
@@ -341,14 +350,38 @@ def verify_mail_queue(
     assert employee.get(probe_url).status_code == 403
     assert employee.post(probe_url, headers=employee_csrf).status_code == 403
     assert admin.get(probe_url).json() is None
-    probe = admin.post(probe_url, headers=admin_csrf)
+    settings_url = "/api/v1/assistant/connection"
+    change_url = settings_url + "/model"
+    choice = {"model": "qa-model"}
+    assert employee.get(settings_url).status_code == 403
+    assert employee.put(change_url, json=choice, headers=employee_csrf).status_code == 403
+    assert admin.put(change_url, json=choice).status_code == 403
+    with pytest.MonkeyPatch.context() as patch:
+        catalog = ModelCatalog(
+            default="qa-default",
+            models=[ModelOption(id="qa-model", label="Test", images=True)],
+        )
+        patch.delenv("TRADE_HELPER_CODEX_MODEL", raising=False)
+        patch.setattr("trade_helper_team.assistant.current_catalog", lambda: catalog)
+        assert admin.get(settings_url).json()["model"] == "qa-default"
+        patch.setenv("TRADE_HELPER_CODEX_MODEL", "deployment")
+        assert admin.get(settings_url).json()["model"] == "deployment"
+        assert admin.put(change_url, json={"model": "missing"}, headers=admin_csrf).status_code == 422
+        assert admin.put(change_url, json=choice, headers=admin_csrf).status_code == 204
+        assert admin.get(settings_url).json()["model"] == "qa-model"
+        patch.setattr("trade_helper_team.assistant.current_catalog", lambda: None)
+        assert admin.put(change_url, json={"model": "other"}, headers=admin_csrf).status_code == 503
+        assert admin.get(settings_url).json()["override"] == "qa-model"
+        probe = admin.post(probe_url, headers=admin_csrf)
+        assert admin.put(change_url, json={"model": None}, headers=admin_csrf).status_code == 204
+        assert admin.get(settings_url).json()["model"] == "deployment"
     assert probe.status_code == 202
     assert admin.post(probe_url, headers=admin_csrf).json()["id"] == probe.json()["id"]
     with database().begin() as connection:
         work = Work.model_validate(
             connection.execute(
                 text(
-                    "UPDATE assistant_jobs SET status='running' WHERE id=:id RETURNING id,account_id,kind,payload"
+                    "UPDATE assistant_jobs SET status='running' WHERE id=:id RETURNING id,account_id,kind,payload,requested_model"
                 ),
                 {"id": probe.json()["id"]},
             )
@@ -356,7 +389,9 @@ def verify_mail_queue(
             .one()
         )
     assert work.payload == {}
-    save_result(work, RunResult('{"status":"ok"}', "test-thread", "test-turn", False))
+    assert work.requested_model == "qa-model"
+    save_result(work, RunResult('{"status":"ok"}', "test-thread", "test-turn", False, "qa-served"))
+    assert admin.get(probe_url).json()["actual_model"] == "qa-served"
     assert admin.get(probe_url).json()["status"] == "succeeded"
     assert employee.get(f"/api/v1/assistant/jobs/{work.id}").status_code == 404
     with database().connect() as connection:
