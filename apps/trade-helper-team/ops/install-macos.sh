@@ -3,6 +3,7 @@ set -euo pipefail
 app_dir="$1"
 data_dir="$2"
 host="$3"
+bind_ip="${TRADE_HELPER_BIND_IP:?请从 install.sh 执行办公网络检查}"
 restore_source="${4:-}"
 account="$(id -un)"
 scope="${TRADE_HELPER_LAUNCHD_SCOPE:-system}"
@@ -28,7 +29,7 @@ if [[ "$scope" == user && -e /Library/LaunchDaemons/local.trade-helper-team.db.p
   printf '%s\n' '另一 launchd 服务范围已有团队版实例，请核对原安装。' >&2
   exit 1
 fi
-for role in db proxy web worker; do
+for role in db proxy web worker backup; do
   target="$service_root/local.trade-helper-team.$role.plist"
   if [[ -e "$target" && "$(plutil -extract WorkingDirectory raw "$target")" != "$data_dir/release/server" ]]; then
     printf '%s\n' "检测到其他实例的服务配置，请核对 $target" >&2
@@ -105,7 +106,7 @@ if [[ -n "$previous" ]]; then
       (cd "$server" && PATH="$pg_bin:$PATH" "$server/.venv/bin/python" -c "$backup_program" "$@")
     }
     (cd "$server" && "$server/.venv/bin/python" -m trade_helper_team.queue_control pause)
-    for role in proxy web worker; do
+    for role in backup proxy web worker; do
       unload_service "$role"
     done
     if [[ ! -e "$backup_dir/$backup_name" && ! -f "$upgrade_state.verified" ]]; then
@@ -141,28 +142,32 @@ TRADE_HELPER_DATABASE_URL="$("$server/.venv/bin/python" -c 'from urllib.parse im
 export TRADE_HELPER_RESOURCE_DIR="$data_dir/resources"
 export TRADE_HELPER_MAIL_KEY_FILE="$data_dir/keys/mail.key"
 export TRADE_HELPER_FRONTEND_DIR="$data_dir/release/web/dist"
-bind_directive=""
-if [[ "$host" == localhost || "$host" == 127.0.0.1 ]]; then
-  bind_directive="bind 127.0.0.1"
-fi
 cat >"$data_dir/services/Caddyfile" <<CADDY
 {
-  admin off
-  auto_https disable_redirects
-  skip_install_trust
+	admin off
+	auto_https disable_redirects
+	skip_install_trust
+	default_sni $host
 }
 https://$host:8443 {
-  $bind_directive
-  tls internal
-  reverse_proxy 127.0.0.1:18080
+	bind $bind_ip
+	tls internal
+	@outside not remote_ip private_ranges
+	respond @outside 403
+	reverse_proxy 127.0.0.1:18080
+}
+https://localhost:8443 {
+	bind 127.0.0.1
+	tls internal
+	reverse_proxy 127.0.0.1:18080
 }
 CADDY
-"$server/.venv/bin/python" - "$account" "$data_dir" "$pg_bin" "$scope" <<'PY'
+"$server/.venv/bin/python" - "$account" "$data_dir" "$pg_bin" "$scope" "$host" "$bind_ip" <<'PY'
 import os
 import plistlib
 import sys
 from pathlib import Path
-account, raw, pg_bin, scope = sys.argv[1:]
+account, raw, pg_bin, scope, host, bind_ip = sys.argv[1:]
 root = Path(raw)
 server = root / "release/server"
 python = str(server / ".venv/bin/python")
@@ -186,13 +191,21 @@ runtime["PATH"] = f"{pg_bin}:/opt/homebrew/bin:/usr/bin:/bin"
 environments = {
     "db": {"LC_ALL": "en_US.UTF-8"},
     "proxy": {"XDG_DATA_HOME": str(root / "caddy"), "XDG_CONFIG_HOME": str(root / "services")},
-    "web": runtime,
+    "web": {**runtime, "TRADE_HELPER_HOST": host, "TRADE_HELPER_BIND_IP": bind_ip, "TRADE_HELPER_HTTPS_PORT": "8443"},
     "worker": runtime,
+    "backup": {
+        "PATH": runtime["PATH"],
+        "TRADE_HELPER_DATABASE_URL": runtime["TRADE_HELPER_DATABASE_URL"],
+        "TRADE_HELPER_MAIL_KEY_FILE": runtime["TRADE_HELPER_MAIL_KEY_FILE"],
+        "TRADE_HELPER_RESOURCE_DIR": runtime["TRADE_HELPER_RESOURCE_DIR"],
+        "TRADE_HELPER_DAILY_DIR": str(Path(runtime["TRADE_HELPER_BACKUP_DIR"]) / "daily"),
+    },
 }
 commands = {
     "db": [f"{pg_bin}/postgres", "-D", str(root / "postgres"), "-k", str(root / "socket"), "-h", ""],
     "web": [python, "-m", "uvicorn", "trade_helper_team.main:app", "--host", "127.0.0.1", "--port", "18080"],
     "worker": [python, "-m", "trade_helper_team.supervisor"],
+    "backup": [python, "-m", "trade_helper_team.daily_backup", "--watch"],
     "proxy": ["/opt/homebrew/bin/caddy", "run", "--config", str(root / "services/Caddyfile")],
 }
 for role, argv in commands.items():
@@ -261,21 +274,38 @@ started_at="$(date +%s)"
 load_service web
 load_service worker
 load_service proxy
+# Restore existing local workloads once the service is healthy. The separate
+# office-network check below must still succeed for installation to pass.
+ca="$data_dir/caddy/caddy/pki/authorities/local/root.crt"
 ready=0
 for _ in $(seq 1 30); do
-  if curl -fsS --connect-timeout 3 --noproxy '*' --cacert "$data_dir/caddy/caddy/pki/authorities/local/root.crt" \
-      --resolve "$host:8443:127.0.0.1" "https://$host:8443/api/v1/health/ready?workers=true&since=$started_at" >/dev/null 2>&1; then
+  if curl -fsS --connect-timeout 3 --max-time 8 --noproxy '*' --cacert "$ca" \
+      --resolve "localhost:8443:127.0.0.1" "https://localhost:8443/api/v1/health/ready?workers=true&since=$started_at" >/dev/null 2>&1; then
     ready=1
     break
   fi
   sleep 1
 done
 [[ "$ready" == 1 ]] || { printf '%s\n' "服务未就绪，请查看 $data_dir/logs" >&2; exit 1; }
+(cd "$server" && PATH="$pg_bin:$PATH" TRADE_HELPER_DAILY_DIR="$backup_dir/daily" \
+  "$server/.venv/bin/python" -c 'from trade_helper_team.daily_backup import check_configuration; check_configuration()')
+load_service backup
+manage_service print "$domain/local.trade-helper-team.backup" >/dev/null
 if [[ "${previous_queue:-}" == running ]]; then
   (cd "$server" && "$server/.venv/bin/python" -m trade_helper_team.queue_control resume)
 fi
 finish_upgrade
-printf '%s\n' "访问 https://$host:8443/login" "根证书 $data_dir/caddy/caddy/pki/authorities/local/root.crt"
+printf '%s\n' "根证书 $ca"
+openssl x509 -in "$ca" -noout -fingerprint -sha256
+printf '%s\n' "正在验证办公网入口 https://$host:8443/login 。如 macOS 提示 caddy 接受传入连接，请核对并允许。"
+for endpoint in 'api/v1/health/ready?workers=true' login; do
+  if ! curl -fsS --connect-timeout 10 --max-time 15 --retry 1 --noproxy '*' --cacert "$ca" \
+      --resolve "$host:8443:$bind_ip" "https://$host:8443/$endpoint" >/dev/null; then
+    printf '%s\n' "局域网验收未通过。本机服务已运行。请检查 $bind_ip:8443、macOS 防火墙中的 caddy 入站权限和证书，修复后复验。" >&2
+    exit 1
+  fi
+done
+printf '%s\n' "访问 https://$host:8443/login" "请在其他办公网设备信任该根证书后验证登录。"
 if [[ -n "$restore_source" ]]; then
   printf '%s\n' '恢复完成。投递已暂停，请复核旧账户、客户、附件和待核实邮件。'
 elif [[ -z "$previous" ]]; then

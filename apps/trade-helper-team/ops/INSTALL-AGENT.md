@@ -12,16 +12,18 @@
 - 确认从未部署且已获授权时，才使用明确的空数据目录首次安装。需要操作者输入 sudo、Codex 登录或超管密码时，在目标主机的交互环境输入。部署报告只记录路径、状态和检查结果。
 - 检查目录权限、DNS、磁盘和端口占用。Mac 的网页监听用 8443，Web 进程使用 `127.0.0.1:18080`，Ubuntu 的网页监听用 443。优先复用属于本实例的监听进程。授权范围内可改变 Codex 监听端口，发现其它程序占用网页端口时先报告冲突。
 
-### macOS 选择服务范围和访问地址
+### 必须开通办公局域网访问
 
-默认 `TRADE_HELPER_LAUNCHD_SCOPE=system`，使用系统级 LaunchDaemon 和 `sudo`，适合无人值守的 Mac mini。允许随账号登录启动、注销停止时，可在已登录桌面的部署账号下选择用户级 LaunchAgent。两者均可按需选择本机或内网 HTTPS。仅本机且选择用户级时，安装前设置以下变量。
+macOS 和 Ubuntu 均须提供同一办公局域网内其他设备可使用的 HTTPS 登录页。检查主机上的 Python 3、实际网卡地址、端口与防火墙。路由器建议为服务器保留 DHCP 租约，或由网络管理员配置固定地址。禁止将 Web 的 18080、数据库、Codex 端口对外开放，禁止配置公网转发。
 
-```bash
-export TRADE_HELPER_LAUNCHD_SCOPE=user
-export TRADE_HELPER_HOST=localhost
-```
+- macOS 用 `ifconfig` 核对以太网或 Wi-Fi 的 IPv4，Ubuntu 用 `ip -4 addr show up`。确认该地址属于办公网卡。排除 VPN、容器网桥和访客网络。全新安装只有一张符合条件的网卡时可自动选取。无法确定时向部署人员核实办公网卡。
+- 在终端设置 `TRADE_HELPER_BIND_IP` 为实际办公网 IPv4，例如 `192.168.10.20`。未设置 `TRADE_HELPER_HOST` 时直接以 IP 登录。有稳定内网域名时可同时设置该变量，确认它解析到指定 IP。禁止用 localhost、回环地址、通配地址或公网地址交付。
+- 升级默认沿用已登记的地址。旧实例仅监听回环或地址已变更时，显式设置新 IP 和对应主机名，清除终端中的旧值。沿用原数据目录和安装方式，执行普通升级。检测到地址失效时在停服前纠正。
+- macOS 防火墙若询问是否允许 caddy 接受传入连接，请部署人员核对可执行文件并允许该应用。Ubuntu 检查办公网至 TCP 443 的入站规则。保留防火墙及其他服务原有的访问限制。
 
-`localhost` 和 `127.0.0.1` 均使 Caddy 仅绑定回环地址。员工从其他设备访问时，改用能解析到本机的内网主机名。已有安装按数据目录的 `launchd-scope` 或已注册的 plist 确认并沿用原范围，用户级每次调用安装器都要指定 `user`。禁止在另一范围重复注册。
+### macOS 选择服务范围
+
+默认 `TRADE_HELPER_LAUNCHD_SCOPE=system`，使用系统级 LaunchDaemon 和 `sudo`，适合无人值守的 Mac mini。允许随账号登录启动、注销停止时，在已登录桌面的部署账号下设置 `export TRADE_HELPER_LAUNCHD_SCOPE=user`。两种范围都必须配置局域网 HTTPS。已有安装按数据目录的 `launchd-scope` 或已注册的 plist 确认并沿用原范围，用户级每次调用安装器都要指定 `user`。禁止在另一范围重复注册。
 
 ## 2. 安装并启动 Codex App Server
 
@@ -55,7 +57,7 @@ agent_codex_listen="ws://127.0.0.1:$agent_codex_port"
 "$agent_codex_dir/bin/start-app-server" "$agent_codex_listen" "$agent_codex_dir/work" "$agent_codex_token"
 ```
 
-- **macOS** 单独注册 `local.trade-helper-team.codex`。团队版安装器只管理数据库、网页、后台进程和代理。用 Python `plistlib` 生成 plist，将上面四个参数的绝对路径及监听地址写入 `ProgramArguments` 数组。设置 `RunAtLoad`、`KeepAlive` 为 true。环境变量 `PATH` 将专用 bin 目录放在前面，并包含 `/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin`。`HOME` 指向实际 Codex 登录账号的主目录，日志写入该账户私有目录。用 `plutil -lint` 检查后，按选定范围安装。
+- **macOS** 单独注册 `local.trade-helper-team.codex`。团队版安装器管理数据库、网页、后台进程、自动备份和代理。用 Python `plistlib` 生成 plist，将上面四个参数的绝对路径及监听地址写入 `ProgramArguments` 数组。设置 `RunAtLoad`、`KeepAlive` 为 true。环境变量 `PATH` 将专用 bin 目录放在前面，并包含 `/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin`。`HOME` 指向实际 Codex 登录账号的主目录，日志写入该账户私有目录。用 `plutil -lint` 检查后，按选定范围安装。
   - 系统级设置 `UserName` 为 Codex 登录账户。用 `sudo install -o root -g wheel -m 0644` 写入系统目录，执行 `sudo launchctl bootstrap system /Library/LaunchDaemons/local.trade-helper-team.codex.plist`。
   - 用户级省略 `UserName`。以已登录的 Codex 账号将 plist 按权限 `0600` 安装到 `$HOME/Library/LaunchAgents/`，执行 `launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/local.trade-helper-team.codex.plist"`。注销该账号会停止助手。
 - **Ubuntu** 在 App Server 所在主机安装系统级 systemd 单元，例如 `trade-helper-codex.service`。设置 `User` 为实际 Codex 登录账户，`WorkingDirectory` 为专用工作目录，`ExecStart` 写入上面的命令并展开全部路径和端口。设置 `Environment` 的 `HOME` 和 `PATH` 指向真实主目录和专用 bin，设置 `Restart=on-failure`、`WantedBy=multi-user.target`。通过 `systemd-analyze verify` 后，执行 `sudo systemctl daemon-reload` 和 `sudo systemctl enable --now trade-helper-codex.service`。
@@ -73,36 +75,48 @@ export TRADE_HELPER_CODEX_URL="$agent_codex_listen"
 export TRADE_HELPER_CODEX_TOKEN_FILE="$agent_codex_token"
 ```
 
-完成下方安装步骤后，确认 Web、worker 服务都使用该 URL，且 worker 能读取令牌文件。
+完成下方安装步骤后，确认 Web、worker 服务都使用该 URL，且两个服务都能读取令牌文件。
 
 ### Ubuntu Compose 或跨主机
 
-容器内的 `127.0.0.1` 是容器自身。使用 worker 能解析并信任的 `wss://` 地址。让 TLS 反向代理转发到第 2 步实际监听的回环端口，并透传 WebSocket 握手与认证头。代理外部端口可以与 Codex 监听端口不同。代理配置示例见[部署指南的 AI 部分](README.md#4-配置-codex-app-server)。
+容器内的 `127.0.0.1` 是容器自身。使用 Web 和 worker 都能解析并信任的 `wss://` 地址。让 TLS 反向代理转发到第 2 步实际监听的回环端口，并透传 WebSocket 握手与认证头。代理外部端口可以与 Codex 监听端口不同。代理配置示例见[部署指南的 AI 部分](README.md#4-配置-codex-app-server)。
 
-1. 确认代理及证书就绪。从部署网络验证实际域名和端口，确认 worker 信任该证书。
+1. 确认代理及证书就绪。从部署网络验证实际域名和端口，确认 Web 和 worker 都信任该证书。
 2. 在 Ubuntu 上，已有部署先把令牌安全地复制到原数据目录中的 `keys/codex-app-server.token`，确保部署账号的容器 UID 能读。全新部署先执行下方安装步骤，待安装器创建目录后再复制令牌，以满足首次安装的空目录检查。
 3. 导出实际的 `TRADE_HELPER_CODEX_URL` 和 `TRADE_HELPER_CODEX_TOKEN_FILE=/data/keys/codex-app-server.token`。Ubuntu 安装器会把明确传入的值写入 `compose.env`。跨主机 macOS 也用同一个 `wss://` URL，令牌路径设置为原生进程可读的主机绝对路径。
 
-设置了模型覆盖时，保留 `TRADE_HELPER_CODEX_MODEL` 的有效值。换端口时，先验证 App Server 的新监听，再更新代理上游或团队版 URL。仅修改 AI 配置时，按部署指南重载服务。
+升级时保留原有 `TRADE_HELPER_CODEX_MODEL` 和数据库里的团队模型。超管在「AI 连接」保存的模型优先，其次使用部署变量，均未指定时跟随 App Server。验收无需更改团队模型或 Codex 个人配置。换端口时，先验证 App Server 的新监听，再更新代理上游或团队版 URL。仅修改 AI 配置时，按部署指南重载服务。
 
 ## 4. 安装或升级
 
-准备实际的 `TRADE_HELPER_HOST`、数据和备份路径，以及 Ubuntu 的 `TRADE_HELPER_BIND_IP`。使用完整、可追溯的发布包。保留已有部署的运行配置和原发布包。按实际情况只选一个入口。
+准备实际的办公内网地址、数据和备份路径。使用完整、可追溯的发布包。保留已有部署的运行配置和原发布包。按实际情况只选一个入口。
 
 | 情况 | 执行方式 |
 | --- | --- |
-| 确认从未部署 | `./install.sh --init-new`。成功后妥善保管密钥，初始化超管，完成第一份[备份和校验](README.md#7-备份恢复与历史客户迁移)。 |
+| 确认从未部署 | `./install.sh --init-new`。成功后妥善保管密钥，初始化超管，按下文核实首份自动备份。 |
 | 已有安装，需要重装或升级 | 用原部署账号和参数执行 `./install.sh`。升级前记录队列状态和业务核验基准，保留原数据库服务。安装器在升级时暂停投递、停止业务服务，生成并校验升级前快照后才迁移。记录快照路径。重试须使用同一目标发布包和同一备份路径。 |
 | macOS 旧本地团队版迁入新安装，或从快照恢复到独立目标 | 先按[恢复到独立目标](README.md#恢复到独立目标)核验来源、创建并验证 v2 快照。显式指定独立空目标 `TRADE_HELPER_DATA_DIR` 和现有 `TRADE_HELPER_BACKUP_DIR`。执行 `./install.sh --restore-from "$snapshot" "$original_mail_key"`。两个参数分别是备份目录内的快照目录和原邮箱密钥文件的绝对路径。使用原账号登录，不初始化超管。 |
 
 任一检查失败时保留原目录、密钥、快照和部署状态文件。不要清理 PostgreSQL 目录、改写登记或通过新 Compose 项目绕过升级。恢复后保持投递暂停，核验账户、客户、附件和历史邮件后再由操作者决定切换。旧实例和新实例不得同时处理同一批邮件。
 
+macOS 安装器若提示「局域网验收未通过。本机服务已运行」，此时本机发布已完成，邮件队列已回到原状态。不要重新初始化或回滚数据库。核对防火墙的 Caddy 入站授权和实际办公网 IP，按[网页入口复验](README.md#3-初始化和验收网页入口)检查局域网 HTTPS、后台心跳和员工登录。若全新实例尚未签发管理员令牌，通过该节中的 `admin_setup` 操作在本机签发。
+
+### 核验默认的每日自动备份
+
+全新安装、恢复安装和升级都默认配置备份服务。无需额外创建 cron 或其他定时任务。沿用安装器登记的备份根目录，自动快照位于其 `daily/` 子目录。北京时间每天 03:00 在线备份数据库、资源和收件附件，保持投递队列原状态。默认保留最近 14 个成功备份日。新快照通过校验并登记后才清理旧的自动快照。禁止手动删除历史备份、密钥或升级快照来通过验收。
+
+首次安装等待操作者创建超管，服务每分钟检查一次。已有超管的实例启动时会检查当前周期，缺少备份时自动补做一次。用户级 Mac 只有登录后才运行。关机或注销数天后只补当前周期。每日备份失败会在 15 分钟后重试。
+
+1. 在原服务范围确认 macOS 的 `local.trade-helper-team.backup` 或 Ubuntu Compose 的 `backup` 正在运行。确认安装器输出的实际备份目录及剩余空间。
+2. 等首份快照写入后按[每日自动备份验收](README.md#每日自动备份验收)执行只读的 `daily_backup --verify`。记录输出的快照目录和校验结果。该命令只校验当前周期的自动备份。缺少记录、校验失败或只有升级备份时，不能宣称自动备份验收通过。
+3. 在超管「系统状态」核对最近自动备份时间。失败时先查备份日志、可用空间、目录权限和原密钥，保留失败现场和已有快照。修复原因后等待重试并复核。手工维护、恢复及升级前确认没有进行中的备份，手工停服范围需包含自动备份进程。
+
 ## 5. 按实际运行结果验收
 
-1. 用正确主机名和可信根证书访问 `/api/v1/health/ready?workers=true`，要求 HTTP 200。检查实际登录页 `/login`。macOS 本机示例为 `https://localhost:8443/login`，[证书和检查命令](README.md#3-初始化和验收网页入口)见部署指南。仅全新实例通过 `/setup` 初始化超管。
+1. 用正确主机名和可信根证书访问 `/api/v1/health/ready?workers=true`，要求 HTTP 200。检查实际登录页 `/login`。用根证书显式验证成功后，再通过员工设备的正常浏览器访问，确认无证书警告。依照部署人员提供的指纹核对根证书，按用户授权和设备策略设置信任，禁止跳过校验。macOS 入口为 `https://<办公网 IP 或域名>:8443/login`，Ubuntu 为 `https://<办公网 IP 或域名>/login`。[证书和检查命令](README.md#3-初始化和验收网页入口)见部署指南。仅全新实例通过 `/setup` 初始化超管。
 2. 检查 Web 和 worker 的有效 `TRADE_HELPER_CODEX_URL`。Ubuntu 可分别执行 `"${team_compose[@]}" exec -T web printenv TRADE_HELPER_CODEX_URL` 和 worker 对应命令。macOS 从实际加载的 Web、worker 服务配置核对对应键值。报告 URL、服务状态和可访问性，凭据保持在本机。
-3. 超管登录后查看「系统状态」，确认 SMTP、IMAP 和助手进程有新心跳。进入「AI 连接」核对当前地址，点击「测试连接」，等待任务显示成功后再汇报 AI 已可用。此测试使用实际 worker 及其连接配置。
-4. 确认服务由长驻服务管理器启动。升级后用原账号登录，抽查原有客户，下载并核对附件，检查邮箱连接和投递状态。验证重启后数据路径、身份和账户仍一致。首次部署按团队的数据恢复目标安排备份周期，并至少完成一次隔离恢复演练。
-5. 交付时报告平台、服务范围及登录依赖、登录地址、数据目录、备份目录与快照校验结果、同盘风险、Codex 实际监听、团队版连接 URL、投递状态和未通过的验收项。密钥、令牌和密码保留在授权存储。
+3. 超管登录后查看「系统状态」，确认 SMTP、IMAP 和助手进程有新心跳。核对「外部访问地址」与 Caddy 的 HTTPS 登录地址。在另一台获授权的员工设备上确认地址可达、证书受信及登录页可用。仅有本机验证条件时报告跨设备验收待完成。不能用 localhost、回环源地址探测、跳过证书校验或端口监听代替跨设备验收。进入「AI 连接」刷新模型，核对连接地址、当前模型和来源。点击「测试连接」，等待 worker 成功回复，核对本次测试时间和实际模型。模型列表可读只代表 Web 能连接服务。
+4. 确认服务由长驻服务管理器启动。升级后用原账号登录，抽查原有客户，下载并核对附件，检查邮箱连接和投递状态。验证重启后数据路径、身份和账户仍一致。首次部署至少完成一次隔离恢复演练，确认恢复库投递暂停，附件与原记录相符。
+5. 交付时报告平台、服务范围及登录依赖、局域网登录地址、根证书路径与 SHA-256 指纹、跨设备验收结果、数据目录、每日备份执行时间、保留周期、实际快照路径与校验结果、同盘风险、Codex 实际监听、团队版连接 URL、模型来源及测试结果、投递状态和未通过的验收项。密钥、令牌和密码保留在授权存储。
 
-故障定位按「App Server 在指定端口监听 → 使用代理时检查转发与证书 → worker 可访问目标 → 令牌匹配 → App Server 已登录且模型可用」执行。避免仅凭网页打开或端口可达就宣布安装完成。
+故障定位按「App Server 在指定端口监听 → 使用代理时检查转发与证书 → Web 和 worker 均能访问目标 → 令牌匹配 → App Server 已登录且模型可用」执行。避免仅凭网页打开或端口可达就宣布安装完成。

@@ -1,9 +1,12 @@
 {
 	auto_https disable_redirects
 	skip_install_trust
+	default_sni {$TRADE_HELPER_HOST}
 }
 
 https://{$TRADE_HELPER_HOST} {
 	tls internal
+	@outside not remote_ip private_ranges
+	respond @outside 403
 	reverse_proxy web:8000
 }

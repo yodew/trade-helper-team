@@ -1,0 +1,134 @@
+"""Validate the office HTTPS endpoint before stopping any production service.
+
+The installer runs this module with the host's Python 3, before app dependencies exist.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import plistlib
+import re
+import socket
+import subprocess
+import sys
+from ipaddress import IPv4Address, IPv4Network
+from pathlib import Path
+
+OFFICE_RANGES = tuple(
+    IPv4Network(prefix) for prefix in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+)
+
+
+def office_ip(value: str) -> bool:
+    try:
+        address = IPv4Address(value)
+    except ValueError:
+        return False
+    return any(address in network for network in OFFICE_RANGES)
+
+
+def valid_hostname(host: str) -> bool:
+    return (
+        len(host) <= 253
+        and host != "localhost"
+        and not host.endswith(".localhost")
+        and all(
+            re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+            for label in host.split(".")
+        )
+    )
+
+
+def valid_endpoint(host: str, bind_ip: str) -> bool:
+    """IP literals must match the listener. DNS resolution is checked at install time."""
+    if not office_ip(bind_ip):
+        return False
+    if re.fullmatch(r"[0-9.]+", host):
+        return host == bind_ip
+    return valid_hostname(host)
+
+
+def interfaces() -> dict[str, str]:
+    """Return local IPv4 addresses and interface names, without making connections."""
+    if sys.platform == "darwin":
+        output = subprocess.check_output(["/sbin/ifconfig", "-a"], text=True)
+        devices = {}
+        device = ""
+        for line in output.splitlines():
+            if line and not line[0].isspace():
+                device = line.partition(":")[0]
+            elif line.strip().startswith("inet "):
+                devices[line.split()[1]] = device
+        return devices
+    links = json.loads(
+        subprocess.check_output(["ip", "-j", "-4", "addr", "show", "up"])
+    )
+    return {
+        addr["local"]: link["ifname"] for link in links for addr in link["addr_info"]
+    }
+
+
+def select_endpoint(
+    host: str, bind_ip: str, devices: dict[str, str]
+) -> tuple[str, str]:
+    host = host.lower().removesuffix(".")
+    if host and re.fullmatch(r"[0-9.]+", host):
+        bind_ip = bind_ip or host
+    elif host:
+        if not valid_hostname(host):
+            raise ValueError("团队主机名无效，不能使用 localhost 或回环地址。")
+        records = {
+            item[4][0] for item in socket.getaddrinfo(host, None, socket.AF_INET)
+        }
+        if len(records) != 1 or (bind_ip and bind_ip not in records):
+            raise ValueError("团队主机名必须解析到唯一的办公内网监听地址。")
+        bind_ip = records.pop()
+    elif not bind_ip:
+        candidates = [
+            address
+            for address, name in devices.items()
+            if office_ip(address)
+            and re.fullmatch(r"(?:en|eth|wl|bond)[a-zA-Z0-9_.-]+", name)
+        ]
+        if len(candidates) != 1:
+            raise ValueError("无法唯一确定办公网卡，请显式设置 TRADE_HELPER_BIND_IP。")
+        bind_ip = candidates[0]
+    host = host or bind_ip
+    if not valid_endpoint(host, bind_ip) or bind_ip not in devices:
+        raise ValueError(
+            "请使用本机已分配的办公内网 IPv4 地址，核对 TRADE_HELPER_HOST 和 TRADE_HELPER_BIND_IP。"
+        )
+    return host, bind_ip
+
+
+def installed_endpoint(root: Path) -> tuple[str, str]:
+    """Reuse the registered interface on upgrade. Never silently switch networks."""
+    web = root / "services/local.trade-helper-team.web.plist"
+    compose = root / "compose.env"
+    if sys.platform == "darwin" and web.is_file():
+        values = plistlib.loads(web.read_bytes())["EnvironmentVariables"]
+    elif sys.platform != "darwin" and compose.is_file():
+        values = dict(
+            line.split("=", 1)
+            for line in compose.read_text().splitlines()
+            if line.startswith(("TRADE_HELPER_HOST=", "TRADE_HELPER_BIND_IP="))
+        )
+    else:
+        values = {}
+    host = values.get("TRADE_HELPER_HOST", "")
+    bind_ip = values.get("TRADE_HELPER_BIND_IP", "")
+    if (root / "release-version").exists() and not (host or bind_ip):
+        raise ValueError("原实例未登记办公网地址，请指定 TRADE_HELPER_BIND_IP。")
+    return host, bind_ip
+
+
+if __name__ == "__main__":
+    try:
+        name = os.environ.get("TRADE_HELPER_HOST", "")
+        address = os.environ.get("TRADE_HELPER_BIND_IP", "")
+        if not (name or address):
+            name, address = installed_endpoint(Path(sys.argv[1]))
+        print(*select_endpoint(name, address, interfaces()))
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+        sys.exit(f"办公内网配置检查失败，未变更服务。{error}")

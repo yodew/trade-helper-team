@@ -27,8 +27,6 @@ PY
   shift 3
 fi
 [[ $# == 0 ]] || { printf '%s\n' '用法：./install.sh [--init-new | --restore-from 快照目录 原邮箱密钥路径 (macOS)]' >&2; exit 2; }
-host="${TRADE_HELPER_HOST:-}"
-bind_ip="${TRADE_HELPER_BIND_IP:-}"
 data_dir="${TRADE_HELPER_DATA_DIR:-$HOME/.trade-helper-team}"
 backup_dir="${TRADE_HELPER_BACKUP_DIR:-}"
 registry_dir="$HOME/.config/trade-helper-team"
@@ -68,20 +66,10 @@ if [[ -s "$data_dir/release-version" && "$release" == "$(cat "$data_dir/release-
 fi
 release="$(bash "$app_dir/ops/release-id.sh" "$release")"
 export TRADE_HELPER_BACKUP_DIR="$backup_dir" TRADE_HELPER_RELEASE="$release"
-if [[ -z "$host" ]]; then
-  read -r -p '团队 HTTPS 主机名（员工设备须能解析）: ' host
-fi
-[[ "$host" =~ ^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$ ]] || { printf '%s\n' '主机名格式无效' >&2; exit 2; }
 case "$platform" in
   Linux)
     . /etc/os-release
     [[ "${ID:-}" == ubuntu ]] || { printf '%s\n' '当前支持 Ubuntu' >&2; exit 2; }
-    if [[ -z "$bind_ip" ]]; then
-      read -r -p '服务器的办公内网 IPv4 地址: ' bind_ip
-    fi
-    [[ "$bind_ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ && "$bind_ip" != 0.0.0.0 ]] || {
-      printf '%s\n' '请指定主机的具体内网 IPv4 地址' >&2; exit 2;
-    }
     ;;
   Darwin)
     [[ "$(uname -m)" == arm64 && "$(id -u)" != 0 ]] || {
@@ -90,9 +78,18 @@ case "$platform" in
     ;;
   *) printf '%s\n' '当前支持 Ubuntu 和 Apple Silicon macOS' >&2; exit 2 ;;
 esac
+endpoint="$(python3 "$app_dir/server/trade_helper_team/lan.py" "$data_dir")"
+read -r host bind_ip <<<"$endpoint"
+export TRADE_HELPER_HOST="$host" TRADE_HELPER_BIND_IP="$bind_ip"
 begin_installation
-printf '%s\n' "平台 $platform" "数据目录 $data_dir" "主机名 $host"
+printf '%s\n' "平台 $platform" "数据目录 $data_dir" "主机名 $host" "办公网监听 $bind_ip"
 umask 077
+daily_dir="$backup_dir/daily"
+[[ ! -L "$daily_dir" && ! -e "$daily_dir/manifest.json" && ! -e "$daily_dir/database.dump" ]] ||
+  die '自动备份目录不能是符号链接或已有快照。'
+mkdir -p "$daily_dir"
+[[ -w "$daily_dir" && -x "$daily_dir" ]] || die '自动备份目录不可写。'
+printf '%s\n' "每日在线备份 ${daily_dir}（北京时间 03:00，保留最近 14 个成功备份日）"
 mkdir -p "$data_dir"/{keys,resources}
 if [[ ! -s "$data_dir/keys/mail.key" ]]; then
   [[ ( "$init_new" == 1 || -n "$restore_source" ) && ! -e "$data_dir/postgres" && ! -e "$data_dir/database-identity" &&
@@ -173,7 +170,7 @@ if [[ -n "$previous" ]]; then
       old_maintenance -c "$backup_program" "$@" "/backups/$backup_name"
     }
     old_maintenance -m trade_helper_team.queue_control pause
-    TRADE_HELPER_RELEASE="$previous" "${compose[@]}" stop proxy web worker
+    TRADE_HELPER_RELEASE="$previous" "${compose[@]}" stop backup proxy web worker
     if [[ ! -e "$backup_dir/$backup_name" && ! -f "$upgrade_state.verified" ]]; then
       check_backup_volume
       old_maintenance -c "$backup_program" create "/backups/$backup_name" --offline
@@ -195,7 +192,8 @@ ready=0
 ca="$data_dir/team-root.crt"
 for _ in $(seq 1 60); do
   if "${compose[@]}" exec -T proxy cat /data/caddy/pki/authorities/local/root.crt >"$ca.new" 2>/dev/null &&
-    curl -fsS --noproxy '*' --connect-timeout 3 --cacert "$ca.new" --resolve "$host:443:$bind_ip" "https://$host/api/v1/health/ready?workers=true&since=$started_at" >/dev/null; then
+    curl -fsS --noproxy '*' --connect-timeout 3 --cacert "$ca.new" --resolve "$host:443:$bind_ip" "https://$host/api/v1/health/ready?workers=true&since=$started_at" >/dev/null &&
+    curl -fsS --noproxy '*' --connect-timeout 3 --cacert "$ca.new" --resolve "$host:443:$bind_ip" "https://$host/login" >/dev/null; then
     mv "$ca.new" "$ca"
     ready=1
     break
@@ -203,6 +201,7 @@ for _ in $(seq 1 60); do
   sleep 2
 done
 [[ "$ready" == 1 ]] || { "${compose[@]}" ps; printf '%s\n' 'HTTPS 或数据库未就绪，请查看 Compose 日志' >&2; exit 1; }
+"${compose[@]}" exec -T backup python -c 'from trade_helper_team.daily_backup import check_configuration; check_configuration()'
 identity="$("${compose[@]}" exec -T web python -c "$identity_probe")"
 bind_database "$identity"
 if [[ "${previous_queue:-}" == running ]]; then
@@ -212,7 +211,8 @@ sed '/^TRADE_HELPER_RELEASE=/d' "$env_file" >"$env_file.new"
 printf 'TRADE_HELPER_RELEASE=%s\n' "$release" >>"$env_file.new"
 mv "$env_file.new" "$env_file"
 finish_upgrade
-printf '%s\n' "访问 https://$host/login" "根证书 $ca"
+printf '%s\n' "访问 https://$host/login" "根证书 $ca" "请在其他办公网设备信任该根证书后验证登录。"
+openssl x509 -in "$ca" -noout -fingerprint -sha256
 if [[ "$init_new" == 1 ]]; then
   printf '%s\n' "首次设置 https://$host/setup"
   if [[ -t 1 ]]; then

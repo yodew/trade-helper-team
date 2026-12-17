@@ -1,10 +1,11 @@
-"""Create and restore verified snapshots while application services are offline."""
+"""Shared snapshot writer, offline maintenance and guarded restore."""
 
 import hashlib
 import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Iterable
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Annotated, Final
@@ -18,6 +19,7 @@ from .database import database
 MANIFEST: Final = "manifest.json"
 DUMP: Final = "database.dump"
 FILES: Final = "resources"
+BACKUP_LOCK: Final = 54017624
 DATABASE_IDENTITY: Final = """
     SELECT system_identifier::text || ':' || oid::text
     FROM pg_control_system(), pg_database WHERE datname=current_database()
@@ -93,7 +95,7 @@ def protect_snapshot(connection: Connection) -> None:
     ).scalar_one()
     if not paused:
         raise BackupError("Pause delivery and stop web, proxy and workers before backup")
-    for lock in (54017621, 54017622, 54017623):
+    for lock in (54017621, 54017622, 54017623, BACKUP_LOCK):
         if not connection.execute(
             text("SELECT pg_try_advisory_xact_lock(:lock)"), {"lock": lock}
         ).scalar_one():
@@ -108,9 +110,8 @@ def mail_key_digest() -> str:
     return digest
 
 
-def check_resource_references(connection: Connection, entries: list[Entry]) -> None:
-    """Reject snapshots missing files still referenced by the database."""
-    inventory = {item.path: item for item in entries}
+def resource_references(connection: Connection) -> dict[str, tuple[int, str | None]]:
+    """List immutable resources and inbox files visible in this transaction."""
     references = connection.execute(
         text("""
         SELECT replace(id::text, '-', ''), size_bytes, sha256 FROM resources
@@ -120,7 +121,20 @@ def check_resource_references(connection: Connection, entries: list[Entry]) -> N
         FROM inbox_messages, jsonb_array_elements(attachments) AS attachment
         """)
     )
+    result = {}
     for name, size, digest in references:
+        if not name or len(name) != 32 or set(name) - set("0123456789abcdef"):
+            raise BackupError("Invalid attachment identifier")
+        result[name] = (size, digest)
+    return result
+
+
+def check_resource_references(
+    references: dict[str, tuple[int, str | None]], entries: list[Entry]
+) -> None:
+    """Reject snapshots missing files still referenced by the database."""
+    inventory = {item.path: item for item in entries}
+    for name, (size, digest) in references.items():
         item = inventory.get(f"{FILES}/{name}")
         if item is None or item.size_bytes != size or (digest and item.sha256 != digest):
             raise BackupError(
@@ -170,19 +184,37 @@ def snapshot(destination: Path) -> None:
         write_snapshot(destination, resources, connection)
 
 
-def write_snapshot(destination: Path, resources: Path, connection: Connection) -> None:
+def write_snapshot(
+    destination: Path, resources: Path, connection: Connection, *, online: bool = False
+) -> None:
     """Verify and flush a private staging directory before publishing it."""
+    arguments = ["pg_dump", "--format=custom", "--no-owner"]
+    sources: Iterable[Path]
+    if online:
+        # The exporting transaction stays open through pg_dump. Only committed
+        # UUIDs are copied, even if uploads continue while the dump is running.
+        token = connection.execute(text("SELECT pg_export_snapshot()")).scalar_one()
+        arguments.append(f"--snapshot={token}")
+    references = resource_references(connection)
+    if online:
+        sources = (resources / name for name in sorted(references))
+        db_size = connection.execute(text("SELECT pg_database_size(current_database())")).scalar_one()
+        required = db_size + sum(size for size, _ in references.values())
+        if shutil.disk_usage(destination.parent).free < required + 512 * 1024**2:
+            raise BackupError("Insufficient space for a daily backup")
+    else:
+        sources = sorted(resources.iterdir())
     with TemporaryDirectory(dir=destination.parent, prefix=".snapshot-") as temporary:
         stage = Path(temporary) / "snapshot"
         stage.mkdir(mode=0o700)
         (stage / FILES).mkdir(mode=0o700)
         subprocess.run(
-            ["pg_dump", "--format=custom", "--no-owner", "--file", str(stage / DUMP)],
+            [*arguments, "--file", str(stage / DUMP)],
             env=db_environment(),
             check=True,
         )
         entries = [entry(stage, DUMP)]
-        for source in sorted(resources.iterdir()):
+        for source in sources:
             if len(source.name) != 32 or set(source.name) - set("0123456789abcdef"):
                 continue
             expected = digest_file(source)
@@ -191,7 +223,7 @@ def write_snapshot(destination: Path, resources: Path, connection: Connection) -
             if (copied.sha256, copied.size_bytes) != expected:
                 raise BackupError(f"Snapshot copy failed verification: {source.name}")
             entries.append(copied)
-        check_resource_references(connection, entries)
+        check_resource_references(references, entries)
         manifest = Manifest(
             version=2,
             database_identity=connection.execute(text(DATABASE_IDENTITY)).scalar_one(),

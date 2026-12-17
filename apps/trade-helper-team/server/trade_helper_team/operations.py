@@ -18,8 +18,18 @@ from .accounts import SessionCookie, current_account, require_admin
 from .capacity import DailyCapacity, Volume, volume
 from .codex_rpc import configured_endpoint
 from .database import database
+from .lan import valid_endpoint
 
 router = APIRouter(prefix="/api/v1")
+
+
+def external_login_url() -> str | None:
+    """Use the installed HTTPS listener, never an incoming Host header."""
+    host = os.environ.get("TRADE_HELPER_HOST", "").lower().rstrip(".")
+    port = os.environ.get("TRADE_HELPER_HTTPS_PORT")
+    if port not in {"443", "8443"} or not valid_endpoint(host, os.environ.get("TRADE_HELPER_BIND_IP", "")):
+        return None
+    return f"https://{host}{':8443' if port == '8443' else ''}/login"
 
 
 def schema_ready(connection: Connection) -> bool:
@@ -102,6 +112,7 @@ class SystemStatus(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
+    external_login_url: str | None
     volume_total: int
     volume_free: int
     volume_online: bool
@@ -127,6 +138,8 @@ class SystemStatus(BaseModel):
     employee_usage: tuple[EmployeeUsage, ...]
     latest_backup: BackupStatus | None
     latest_verified_backup_at: datetime | None
+    latest_daily_backup_at: datetime | None
+    latest_daily_action: str | None
     mailbox_failures: int
     repeated_mailbox_failures: int
     oldest_queued_at: datetime | None
@@ -137,12 +150,13 @@ def readiness(workers: bool = False, since: int = 0) -> Readiness:
     """Return unavailable until the database is on the release's schema."""
     try:
         with database().connect() as connection:
-            if schema_ready(connection):
-                if not workers or connection.execute(text("""
+            if schema_ready(connection) and (
+                not workers or connection.execute(text("""
                     SELECT count(*)=3 FROM worker_health WHERE name IN ('smtp','imap','assistant')
                       AND last_seen>now()-interval '2 minutes' AND last_seen>=to_timestamp(:since)
-                """), {"since": since}).scalar_one():
-                    return Readiness()
+                """), {"since": since}).scalar_one()
+            ):
+                return Readiness()
     except (KeyError, SQLAlchemyError):
         pass
     raise HTTPException(503, "Database or schema not ready")
@@ -216,7 +230,8 @@ def system_status(session: SessionCookie = None) -> SystemStatus:
         backup = (
             connection.execute(
                 text(
-                    "SELECT action,snapshot,completed_at FROM backup_events ORDER BY id DESC LIMIT 1"
+                    "SELECT action,snapshot,completed_at FROM backup_events "
+                    "WHERE action IN ('created','daily','restored') ORDER BY id DESC LIMIT 1"
                 )
             )
             .mappings()
@@ -235,7 +250,10 @@ def system_status(session: SessionCookie = None) -> SystemStatus:
                 (SELECT max(created_at) FROM assistant_jobs WHERE kind='connection_check') AS last_ai_check_at,
                 (SELECT status FROM assistant_jobs WHERE kind='connection_check'
                     ORDER BY created_at DESC,id DESC LIMIT 1) AS last_ai_check_status,
-                (SELECT max(completed_at) FROM backup_events WHERE action='created') AS latest_verified_backup_at,
+                (SELECT max(completed_at) FROM backup_events WHERE action IN ('created','daily')) AS latest_verified_backup_at,
+                (SELECT max(completed_at) FROM backup_events WHERE action='daily') AS latest_daily_backup_at,
+                (SELECT action FROM backup_events WHERE action IN ('daily','daily_failed','cleanup_failed')
+                    ORDER BY id DESC LIMIT 1) AS latest_daily_action,
                 (SELECT min(b.scheduled_at) FROM mail_batches AS b JOIN mail_deliveries AS d ON d.batch_id=b.id
                     WHERE d.status='queued' AND b.scheduled_at<=now()) AS oldest_queued_at
         """)
@@ -271,6 +289,7 @@ def system_status(session: SessionCookie = None) -> SystemStatus:
         | dict(queue)
         | {
             "volume_total": disk.total_bytes,
+            "external_login_url": external_login_url(),
             "volume_free": disk.free_bytes,
             "volume_online": disk.online,
             "disk_warning_percent": warning,

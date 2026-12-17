@@ -341,7 +341,17 @@ test('administrator and employee use the resource workspace with isolated access
   await employee.reload();
   await expect(employee.getByRole('heading', { name: '登录工作区' })).toBeVisible();
   await admin.getByRole('link', { name: '系统状态' }).click();
+  await expect(admin.getByRole('heading', {name:'外部访问地址'})).toBeVisible();
   await expect(admin.getByRole('heading', { name: '系统状态' })).toBeVisible();
+  await expect(admin.getByText('未配置外部访问地址')).toBeVisible();
+  await admin.route('**/api/v1/system', async route => {
+    const response = await route.fetch();
+    await route.fulfill({response, json:{...await response.json(), external_login_url:'https://team.example:8443/login'}});
+  });
+  await admin.getByRole('button', {name:'刷新', exact:true}).click();
+  await expect(admin.getByRole('link', {name:'https://team.example:8443/login'}))
+    .toHaveAttribute('href','https://team.example:8443/login');
+  await admin.unroute('**/api/v1/system');
   const navigation = admin.getByRole('navigation', { name: '工作区' });
   expect((await navigation.getByRole('link').allTextContents()).slice(-2)).toEqual(['系统状态', 'AI 连接']);
   await expect(admin.getByRole('region', { name: 'Codex App Server' })).toHaveCount(0);

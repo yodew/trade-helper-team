@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Alert, Button, Descriptions, Progress, Segmented, Table, Tag } from 'antd';
+import { Alert, Button, Descriptions, Progress, Segmented, Table, Tag, Typography } from 'antd';
 import { useQuery } from '@tanstack/react-query';
 import { z } from 'zod';
 import { api, errorText } from './api';
@@ -14,6 +14,7 @@ const employee = z.object({
   id: z.uuid(), display_name: z.string(), is_active: z.boolean(), resource_count: z.number(), bytes_used: z.number(), weekly_growth_bytes: z.number().nullable(),
 });
 const schema = z.object({
+  external_login_url: z.string().nullable(),
   sustained_memory_pressure: z.boolean(),
   volume_online: z.boolean(), disk_warning_percent: z.number(), disk_critical_percent: z.number(),
   swap_used_bytes: z.number(), host_booted_at: z.string(), last_inbox_success_at: z.string().nullable(),
@@ -26,6 +27,7 @@ const schema = z.object({
   storage: z.object({ database_bytes: z.number(), public_bytes: z.number(), private_bytes: z.number(), incoming_attachment_bytes: z.number(), outgoing_attachment_bytes: z.number() }),
   latest_backup: z.object({ snapshot: z.string(), action: z.string(), completed_at: z.string() }).nullable(),
   latest_verified_backup_at: z.string().nullable(),
+  latest_daily_backup_at: z.string().nullable(), latest_daily_action: z.string().nullable(),
   mailbox_failures: z.number(), repeated_mailbox_failures: z.number(), oldest_queued_at: z.string().nullable(),
 });
 const volumeLabel = (bytes: number | null | undefined) => bytes == null ? '未采集' : gib(bytes);
@@ -42,6 +44,20 @@ export function SystemStatus() {
     {status.isPending && <p>正在读取系统状态…</p>}
     {status.isError && <Alert type="error" message={errorText(status.error)} />}
     {data && <>
+      <section className="mail-panel access-panel" aria-labelledby="access-title">
+        <h2 id="access-title">外部访问地址</h2>
+        {data.external_login_url ? <>
+          <Typography.Text copyable={{text:data.external_login_url, tooltips:['复制登录地址', '已复制']}}>
+            <a href={data.external_login_url}>{data.external_login_url}</a>
+          </Typography.Text>
+          <p>员工连接办公局域网后使用此地址登录。首次使用前，请在员工设备上核对并信任团队根证书。</p>
+        </> : <>
+          <strong>未配置外部访问地址</strong>
+          {['localhost','127.0.0.1','[::1]'].includes(window.location.hostname) &&
+            <p>仅本机登录 <a href="/login">{window.location.origin}/login</a></p>}
+          <p>局域网访问是部署必需项。请部署人员核对办公网卡、HTTPS 监听和证书，再从员工设备验证登录。</p>
+        </>}
+      </section>
       {!data.volume_online && <Alert type="error" message="数据卷离线" />}
       {data.volume_online && free < data.disk_warning_percent &&
         <Alert type={free < data.disk_critical_percent ? 'error' : 'warning'} message="数据卷可用空间不足" />}
@@ -52,8 +68,13 @@ export function SystemStatus() {
         <Alert type="warning" message={`${data.repeated_mailbox_failures} 个邮箱连续 3 次或以上同步失败`} />}
       {data.oldest_queued_at && Date.now()-Date.parse(data.oldest_queued_at)>30*60_000 &&
         <Alert type="warning" message="存在到期超过 30 分钟的邮件，请检查发件箱、邮箱限额和后台进程。" />}
-      {(!data.latest_verified_backup_at || Date.now()-Date.parse(data.latest_verified_backup_at)>7*86_400_000) &&
-        <Alert type="warning" message="过去 7 天没有已验证的备份。" />}
+      {data.latest_daily_action === 'daily_failed' &&
+        <Alert type="error" message="自动备份失败，旧备份已保留。服务将在 15 分钟后重试，请检查备份目录、可用空间和日志。" />}
+      {data.latest_daily_action === 'cleanup_failed' &&
+        <Alert type="warning" message="新备份已校验，清理旧备份时遇到异常。请检查自动备份日志。" />}
+      {data.latest_daily_action !== 'daily_failed' && (!data.latest_daily_backup_at ||
+        Date.now()-Date.parse(data.latest_daily_backup_at)>26*3_600_000) &&
+        <Alert type="warning" message="最近 26 小时没有已验证的自动备份，请检查备份服务。首次安装请等待首份备份完成。" />}
       <section className="mail-panel">
         <Descriptions column={{ xs: 1, sm: 2 }} items={[
           { key: 'disk', label: '数据卷', children: <div><div>可用 {gib(data.volume_free)} / 总共 {gib(data.volume_total)}</div>
@@ -72,6 +93,9 @@ export function SystemStatus() {
           { key: 'uncertain', label: '邮件待核实', children: data.uncertain_deliveries },
           { key: 'assistant', label: '助手待处理', children: data.assistant_queued },
           { key: 'backup', label: '备份卷', children: data.backup_volume.online ? `可用 ${gib(data.backup_volume.free_bytes)} / 总共 ${gib(data.backup_volume.total_bytes)}` : '未配置或离线' },
+          { key: 'daily-plan', label: '自动备份', children: '北京时间每天 03:00 · 保留最近 14 个成功备份日' },
+          { key: 'daily-latest', label: '最近自动备份', children: data.latest_daily_backup_at ?
+            `${new Date(data.latest_daily_backup_at).toLocaleString('zh-CN')} · 已校验` : '暂无成功记录' },
           { key: 'backup-check', label: '最近备份或恢复', children: data.latest_backup ?
             `${new Date(data.latest_backup.completed_at).toLocaleString('zh-CN')} · ${data.latest_backup.action === 'restored' ? '已验证并恢复' : '已验证备份'}` : '暂无成功记录' },
           { key: 'mailbox-issues', label: '收件同步异常', children: data.mailbox_failures },

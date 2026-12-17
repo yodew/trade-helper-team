@@ -68,7 +68,12 @@ services:
     image: trade-helper-team:${TRADE_HELPER_RELEASE:-0.1.0}
     restart: unless-stopped
     user: "${TRADE_HELPER_UID}:${TRADE_HELPER_GID}"
-    environment: *app-env
+    environment:
+      <<: *app-env
+      TRADE_HELPER_HOST: ${TRADE_HELPER_HOST}
+      TRADE_HELPER_BIND_IP: ${TRADE_HELPER_BIND_IP}
+      TRADE_HELPER_HTTPS_PORT: "443"
+      TRADE_HELPER_CODEX_TOKEN_FILE: ${TRADE_HELPER_CODEX_TOKEN_FILE:-}
     volumes:
       - &resources
         type: bind
@@ -103,7 +108,39 @@ services:
     volumes:
       - *resources
       - *keys
-      - ${TRADE_HELPER_BACKUP_DIR}:/backups:ro
+      - type: bind
+        source: ${TRADE_HELPER_BACKUP_DIR}
+        target: /backups
+        read_only: true
+        bind:
+          create_host_path: false
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  backup:
+    image: trade-helper-team:${TRADE_HELPER_RELEASE:-0.1.0}
+    restart: unless-stopped
+    user: "${TRADE_HELPER_UID}:${TRADE_HELPER_GID}"
+    command: ["python", "-m", "trade_helper_team.daily_backup", "--watch"]
+    environment:
+      <<: *app-env
+      TRADE_HELPER_DAILY_DIR: /backups/daily
+    volumes:
+      - <<: *resources
+        read_only: true
+      - *keys
+      - type: bind
+        source: ${TRADE_HELPER_DATA_DIR}/database-identity
+        target: /data/database-identity
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${TRADE_HELPER_BACKUP_DIR}/daily
+        target: /backups/daily
+        bind:
+          create_host_path: false
     depends_on:
       migrate:
         condition: service_completed_successfully
