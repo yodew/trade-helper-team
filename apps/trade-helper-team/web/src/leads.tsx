@@ -9,7 +9,7 @@ export const jobSchema = z.object({
   id: z.uuid(), kind: z.enum(['mail', 'leads', 'connection_check']),
   status: z.enum(['queued', 'running', 'succeeded', 'failed', 'cancelled']),
   reason: z.string().nullable(), created_at: z.string(), can_retry: z.boolean().default(false),
-  attachment_note: z.string().nullish(), actual_model: z.string().nullish(),
+  attachment_note: z.string().nullish(), actual_model: z.string().nullish(), requested_effort: z.string().nullish(),
 });
 const criteriaSchema = z.object({
   product: z.string(), market: z.string(), customer_type: z.string(),
@@ -33,8 +33,8 @@ const progressLabels = {
   search_completed: '公开来源检索完成', validating: '正在校验并保存候选公司',
 } as const;
 const failureLabels: Readonly<Record<string, string>> = {
-  search_unavailable: '助手未能搜索公开来源。',
-  timeout: '研究超时。',
+  search_unavailable: '助手已回复，但没有完成公开检索。请检查 Codex 的搜索权限和运行组件，再重新提交。',
+  timeout: '研究超时，未保存候选。可减少候选数量或缩小市场范围后重试。',
   worker_interrupted: '助手进程中断。',
   assistant_unavailable_or_invalid: '助手连接失败或返回格式有误。',
 };

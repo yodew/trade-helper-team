@@ -490,25 +490,65 @@ record(mailbox,100,1,parse_message(item.as_bytes()))
   const guide = admin.getByRole('region', { name: 'Codex App Server' });
   await expect(admin.getByText('App Server 默认模型')).toBeVisible();
   let override: string | null = null;
+  let effort: string | null = null;
+  const baseline = {id:'qa-default', label:'QA default', images:true, efforts:['low','high'], default_effort:'low'};
+  const models = [baseline];
   await admin.route('**/api/v1/assistant/connection', route => route.fulfill({ json: {
-    endpoint:'ws://127.0.0.1:19821', model:override ?? 'qa-default', override, deployment_model:null,
-    catalog:{default:'qa-default', models:[{id:'qa-model', label:'QA model', images:true}]},
+    endpoint:'ws://127.0.0.1:19821', model:override ?? 'qa-default', override, effort, deployment_model:null,
+    catalog:{default:'qa-default', configured_effort:'high', models},
   }}));
   await admin.route('**/api/v1/assistant/connection/model', route => {
-    override = route.request().postDataJSON().model;
+    ({model:override, effort} = route.request().postDataJSON());
     return route.fulfill({status:204});
   });
-  await admin.getByRole('button', {name:'刷新模型'}).click();
-  await expect(admin.locator('.ai-provider strong').first()).toHaveText('qa-default');
-  await admin.locator('.model-controls .ant-select').click();
+  const refreshModels = admin.getByRole('button', {name:'刷新模型'});
+  const chooseModel = admin.locator('.model-controls .ant-select').first();
+  const chooseEffort = admin.locator('.model-controls .ant-select').last();
+  const saveSettings = admin.getByRole('button', {name:'保存设置'});
+  const currentChoice = admin.locator('.ai-provider strong');
+  await refreshModels.click();
+  await expect(currentChoice.first()).toHaveText('qa-default');
+  await expect(currentChoice.last()).toHaveText('高 · High');
+  await expect(admin.getByText(/1 个可用模型/)).toBeVisible();
+  const added = {...baseline,id:'qa-model',label:'QA model',efforts:['low','high','ultra']};
+  models.push(added);
+  await refreshModels.click();
+  await expect(admin.getByText(/2 个可用模型/)).toBeVisible();
+  await chooseModel.click();
   await admin.getByText('QA model', {exact:true}).last().click();
-  await admin.getByRole('button', {name:'保存模型'}).click();
-  await expect(admin.getByText('团队指定')).toBeVisible();
-  await expect(admin.locator('.ai-provider strong').first()).toHaveText('qa-model');
-  await admin.locator('.model-controls .ant-select').click();
+  await chooseEffort.click();
+  await admin.getByText('极限 · Ultra', {exact:true}).last().click();
+  await saveSettings.click();
+  await expect(currentChoice.first()).toHaveText('qa-model');
+  await expect(currentChoice.last()).toHaveText('极限 · Ultra');
+  expect(effort).toBe('ultra');
+  await admin.setViewportSize({width:1024, height:800});
+  await admin.locator('.ai-provider').screenshot({path:evidence.outputPath('reasoning-1024.png'), animations:'disabled'});
+  await admin.setViewportSize({width:1440, height:900});
+  added.efforts = ['low'];
+  await refreshModels.click();
+  await expect(admin.getByText(/不再提供所选档位/)).toBeVisible();
+  await expect(saveSettings).toBeDisabled();
+  models.pop();
+  await refreshModels.click();
+  await expect(admin.getByText(/当前模型未出现在/)).toBeVisible();
+  await chooseModel.click();
   await admin.getByText('跟随默认设置 · qa-default', {exact:true}).last().click();
-  await admin.getByRole('button', {name:'保存模型'}).click();
-  await expect(admin.locator('.ai-provider strong').first()).toHaveText('qa-default');
+  await expect(chooseEffort).toContainText('跟随默认 · 高 · High');
+  await saveSettings.click();
+  await expect(currentChoice.first()).toHaveText('qa-default');
+  expect(effort).toBeNull();
+  await chooseEffort.click();
+  await admin.getByText('低 · Low', {exact:true}).last().click();
+  await saveSettings.click();
+  await expect(currentChoice.last()).toHaveText('低 · Low');
+  expect(override).toBeNull();
+  expect(effort).toBe('low');
+  await chooseEffort.click();
+  await admin.getByText('跟随默认 · 高 · High', {exact:true}).last().click();
+  await saveSettings.click();
+  await expect(currentChoice.last()).toHaveText('高 · High');
+  expect(effort).toBeNull();
   await guide.getByRole('button', { name: '启动 Codex App Server' }).click();
   await expect(guide.getByText(/start-codex-app-server.sh ws:/)).toBeVisible();
   await guide.getByRole('button', { name: '测试连接' }).click();
@@ -518,6 +558,8 @@ record(mailbox,100,1,parse_message(item.as_bytes()))
   await admin.screenshot({ path: evidence.outputPath('codex-guide.png'), animations: 'disabled' });
   await admin.setViewportSize({ width: 390, height: 844 });
   expect(await guide.evaluate((element) => element.scrollWidth)).toBeLessThanOrEqual(358);
+  expect(await admin.locator('.ai-provider').evaluate(element => element.scrollWidth)).toBeLessThanOrEqual(358);
+  await admin.locator('.ai-provider').screenshot({path:evidence.outputPath('reasoning-390.png'), animations:'disabled'});
   await admin.screenshot({ path: evidence.outputPath('codex-guide-390.png'), animations: 'disabled' });
   await admin.setViewportSize({ width: 1440, height: 900 });
   await admin.getByRole('link', { name: '系统状态', exact: true }).click();

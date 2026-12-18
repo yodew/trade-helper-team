@@ -1,6 +1,7 @@
 import { Alert, Button, Collapse, Space, Typography } from 'antd';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, errorText } from './api';
+import { effortLabel } from './reasoning-effort';
 import { jobSchema } from './leads';
 
 const checkPath = '/api/v1/assistant/connection-check';
@@ -56,12 +57,13 @@ export function CodexGuide({ endpoint }: { readonly endpoint: string | null }) {
         onClick={() => start.mutate()}>测试连接</Button>
       {busy && job && <Button loading={cancel.isPending} onClick={() => cancel.mutate(job.id)}>取消测试</Button>}
     </Space>
-    <p>会调用一次模型，使用固定测试内容，无需邮件或客户资料。</p>
+    <p>使用固定内容测试模型回复，无需邮件或客户资料。公开搜索需在「潜客研究」中单独验证。</p>
     <div aria-live="polite">
       {error && <Alert type="error" message={errorText(error)} showIcon />}
       {!error && result && <Alert type={result.type} message={message} showIcon
         description={job && !busy ? <span>上次测试提交于 {new Date(job.created_at).toLocaleString('zh-CN')}
           {job.actual_model && <> · 实际模型 <strong>{job.actual_model}</strong></>}
+          {' · 请求档位 '}{job.requested_effort ? effortLabel(job.requested_effort) : '跟随默认'}
         </span> : undefined} />}
       {!error && !job && !check.isPending && <p>尚未测试。</p>}
     </div>

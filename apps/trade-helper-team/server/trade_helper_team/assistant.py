@@ -36,10 +36,22 @@ from .mailboxes import mail_employee
 router = APIRouter(prefix="/api/v1/assistant")
 
 
-def selected_model(connection: Connection) -> str | None:
-    return connection.execute(
-        text("SELECT assistant_model FROM operations_control WHERE id=1")
-    ).scalar_one()
+class ModelChoice(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    model: str | None = Field(min_length=1, max_length=128)
+    effort: str | None = Field(default=None, min_length=1, max_length=32)
+
+
+def selected_model(connection: Connection) -> ModelChoice:
+    row = connection.execute(
+        text("SELECT assistant_model AS model, assistant_effort AS effort FROM operations_control WHERE id=1")
+    ).mappings().one()
+    return ModelChoice.model_validate(row)
+
+
+def task_settings(connection: Connection) -> dict[str, str | None]:
+    choice = selected_model(connection)
+    return {"model": choice.model or configured_model(), "effort": choice.effort}
 
 
 def enqueue(connection: Connection, actor: UUID, kind: Kind, payload: str) -> Job:
@@ -47,14 +59,14 @@ def enqueue(connection: Connection, actor: UUID, kind: Kind, payload: str) -> Jo
     row = (
         connection.execute(
             text("""
-            INSERT INTO assistant_jobs(id,account_id,kind,payload,lead_criteria,requested_model)
-            VALUES (:id,:actor,:kind,CAST(:payload AS jsonb),CAST(:criteria AS jsonb),:model)
-            RETURNING id,kind,status,reason,created_at
+            INSERT INTO assistant_jobs(id,account_id,kind,payload,lead_criteria,requested_model,requested_effort)
+            VALUES (:id,:actor,:kind,CAST(:payload AS jsonb),CAST(:criteria AS jsonb),:model,:effort)
+            RETURNING id,kind,status,reason,created_at,requested_effort
         """),
             {
                 "id": uuid4(), "actor": actor, "kind": kind, "payload": payload,
                 "criteria": payload if kind == "leads" else None,
-                "model": selected_model(connection) or configured_model(),
+                **task_settings(connection),
             },
         )
         .mappings()
@@ -175,15 +187,11 @@ def search_leads(
         return enqueue(connection, actor.id, "leads", fields.model_dump_json())
 
 
-class ModelChoice(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    model: str | None = Field(min_length=1, max_length=128)
-
-
 class ConnectionSettings(BaseModel):
     endpoint: str | None
     model: str | None
     override: str | None
+    effort: str | None
     deployment_model: str | None
     catalog: ModelCatalog | None
 
@@ -202,12 +210,13 @@ def connection_settings(session: SessionCookie = None) -> ConnectionSettings:
     """Report the team choice even if the provider is temporarily offline."""
     with database().connect() as connection:
         require_admin(current_account(connection, session))
-        override = selected_model(connection)
+        choice = selected_model(connection)
     catalog = current_catalog()
     return ConnectionSettings(
         endpoint=configured_endpoint(),
-        model=override or configured_model() or (catalog.default if catalog else None),
-        override=override,
+        model=choice.model or configured_model() or (catalog.default if catalog else None),
+        override=choice.model,
+        effort=choice.effort,
         deployment_model=configured_model(),
         catalog=catalog,
     )
@@ -220,18 +229,22 @@ def set_model(
     """Change the team default without editing the shared Codex configuration."""
     with database().connect() as connection:
         require_admin(current_account(connection, session, csrf, write=True))
-    if choice.model is not None:
+    if choice.model is not None or choice.effort is not None:
         catalog = current_catalog()
         if catalog is None:
             raise HTTPException(503, "Model catalog unavailable")
-        if not any(item.id == choice.model for item in catalog.models):
+        selected = choice.model or configured_model() or catalog.default
+        option = next((item for item in catalog.models if item.id == selected), None)
+        if option is None:
             raise HTTPException(422, "Unknown or unavailable model")
+        if choice.effort is not None and choice.effort not in option.efforts:
+            raise HTTPException(422, "Unsupported reasoning effort for this model")
     with database().begin() as connection:
         actor = current_account(connection, session, csrf, write=True)
         require_admin(actor)
         connection.execute(
-            text("UPDATE operations_control SET assistant_model=:model WHERE id=1"),
-            {"model": choice.model},
+            text("UPDATE operations_control SET assistant_model=:model,assistant_effort=:effort WHERE id=1"),
+            choice.model_dump(),
         )
         audit(connection, actor.id, actor.id, "change_assistant_model")
 
@@ -245,7 +258,7 @@ def latest_connection_check(session: SessionCookie = None) -> Job | None:
         row = (
             connection.execute(
                 text("""
-                SELECT id,kind,created_at,actual_model,
+                SELECT id,kind,created_at,actual_model,requested_effort,
                     CASE WHEN status='queued' AND created_at < now()-interval '5 minutes'
                         THEN 'failed' ELSE status END AS status,
                     CASE WHEN status='queued' AND created_at < now()-interval '5 minutes'
@@ -277,7 +290,7 @@ def start_connection_check(
         row = (
             connection.execute(
                 text("""
-                SELECT id,kind,status,reason,created_at FROM assistant_jobs
+                SELECT id,kind,status,reason,created_at,requested_effort FROM assistant_jobs
                 WHERE account_id=:actor AND kind='connection_check'
                     AND (status='running' OR (status='queued' AND created_at >= now()-interval '5 minutes'))
                 ORDER BY created_at DESC,id DESC LIMIT 1
@@ -386,10 +399,10 @@ def retry_leads(
             connection.execute(
                 text("""
                 UPDATE assistant_jobs SET status='queued',reason=NULL,thread_id=NULL,turn_id=NULL,
-                    result=NULL,payload=lead_criteria,requested_model=:model,actual_model=NULL
-                WHERE id=:id RETURNING id,kind,status,reason,created_at
+                    result=NULL,payload=lead_criteria,requested_model=:model,requested_effort=:effort,actual_model=NULL
+                WHERE id=:id RETURNING id,kind,status,reason,created_at,requested_effort
             """),
-                {"id": job_id, "model": selected_model(connection) or configured_model()},
+                {"id": job_id, **task_settings(connection)},
             )
             .mappings()
             .one()

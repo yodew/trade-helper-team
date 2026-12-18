@@ -197,21 +197,32 @@ def model_name(value: object) -> str | None:
     return None
 
 
+def effort_name(value: object) -> str | None:
+    # Effort names come from this account's catalog and vary across models.
+    if isinstance(value, str) and re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", value):
+        return value
+    return None
+
+
 class ModelOption(BaseModel):
     id: str
     label: str
     images: bool | None
+    efforts: tuple[str, ...] = ()
+    default_effort: str | None = None
 
 
 class ModelCatalog(BaseModel):
     default: str | None
     models: list[ModelOption]
+    configured_effort: str | None = None
 
 
 async def discover_models() -> ModelCatalog:
     """Return only model metadata. Never forward configuration or credentials."""
     options: dict[str, ModelOption] = {}
     default = None
+    configured_effort = None
     cursor = None
     with anyio.fail_after(8):
         async with session() as socket:
@@ -231,10 +242,22 @@ async def discover_models() -> ModelCatalog:
                     if name:
                         label = item.get("displayName")
                         modes = item.get("inputModalities")
+                        levels = item.get("supportedReasoningEfforts")
+                        efforts: list[str] = []
+                        if isinstance(levels, list):
+                            for level in levels:
+                                if not isinstance(level, dict):
+                                    continue
+                                value = effort_name(level.get("reasoningEffort"))
+                                if value and value not in efforts:
+                                    efforts.append(value)
+                        default_effort = effort_name(item.get("defaultReasoningEffort"))
                         options[name] = ModelOption(
                             id=name,
                             label=label[:128] if isinstance(label, str) and label else name,
                             images="image" in modes if isinstance(modes, list) else None,
+                            efforts=tuple(efforts),
+                            default_effort=default_effort if default_effort in efforts else None,
                         )
                         if item.get("isDefault"):
                             default = name
@@ -249,7 +272,8 @@ async def discover_models() -> ModelCatalog:
             config = (await await_result(socket, 12)).get("config")
             if isinstance(config, dict):
                 default = model_name(config.get("model")) or default
-    return ModelCatalog(default=default, models=list(options.values()))
+                configured_effort = effort_name(config.get("model_reasoning_effort"))
+    return ModelCatalog(default=default, models=list(options.values()), configured_effort=configured_effort)
 
 
 async def run_turn(
@@ -258,12 +282,14 @@ async def run_turn(
     cancelled: Callable[[], Awaitable[bool]],
     *,
     model: str | None = None,
+    effort: str | None = None,
+    timeout: int = 300,
     progress: Callable[[LeadProgressKind, str | None], Awaitable[None]] | None = None,
     attachment_input: list[dict[str, str]] | None = None,
 ) -> RunResult:
     """Connect to an existing server for a fresh, bounded thread."""
     model = model or configured_model()
-    with anyio.fail_after(300):
+    with anyio.fail_after(timeout):
         async with session() as socket:
             await emit(
                 socket,
@@ -296,6 +322,7 @@ async def run_turn(
                         "approvalPolicy": "never",
                         "permissions": PROFILE_NAME,
                         "outputSchema": schema,
+                        **({"effort": effort} if effort is not None else {}),
                         "input": [{"type": "text", "text": prompt}, *(attachment_input or [])],
                     },
                 },

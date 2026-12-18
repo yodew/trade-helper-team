@@ -12,8 +12,9 @@ from trade_helper_team.assistant_models import Evidence, LeadProgressKind, LeadR
 from trade_helper_team.codex_rpc import discover_models, run_turn
 
 
+@pytest.mark.parametrize("effort", [None, "high"])
 def test_app_server_validates_context_and_observes_search(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, effort: str | None
 ) -> None:
     """Authenticate, constrain the server thread and accept only its final reply."""
     token = tmp_path / "token"
@@ -44,6 +45,10 @@ def test_app_server_validates_context_and_observes_search(
 
         turn = json.loads(await socket.recv())
         assert turn["params"]["permissions"] == "trade_helper_assistant"
+        if effort is None:
+            assert "effort" not in turn["params"]
+        else:
+            assert turn["params"]["effort"] == effort
         assert turn["params"]["input"] == [{"type": "text", "text": "search"}]
         source = turn["params"]["outputSchema"]["$defs"]["Evidence"]["properties"]
         for field in ("url", "checked_at"):
@@ -95,7 +100,7 @@ def test_app_server_validates_context_and_observes_search(
         async with serve(peer, "127.0.0.1", 0) as server:
             port = server.sockets[0].getsockname()[1]
             monkeypatch.setenv("TRADE_HELPER_CODEX_URL", f"ws://127.0.0.1:{port}")
-            result = await run_turn("search", LeadResult.model_json_schema(), cancelled, progress=record)
+            result = await run_turn("search", LeadResult.model_json_schema(), cancelled, progress=record, effort=effort)
             assert result.output == '{"candidates":[]}'
             assert result.model == "served-model"
             assert result.searched
@@ -150,10 +155,16 @@ def test_model_catalog_filters_hidden_models_and_uses_configured_default(
         })
         assert params["includeHidden"] is False
         params = await respond("model/list", {
-            "data": [{"id": "alias", "model": "second", "inputModalities": ["text", "image"]}]
+            "data": [{"id": "alias", "model": "second", "inputModalities": ["text", "image"],
+                      "defaultReasoningEffort": "low",
+                      "supportedReasoningEfforts": [
+                          {"reasoningEffort": "low"}, {"reasoningEffort": "ultra"},
+                          {"reasoningEffort": "future-tier"}, {"reasoningEffort": "low"},
+                          None, {"reasoningEffort": "bad name"},
+                      ]}]
         })
         assert params["cursor"] == "next"
-        await respond("config/read", {"config": {"model": "second", "private": "secret"}})
+        await respond("config/read", {"config": {"model": "second", "model_reasoning_effort": "ultra", "private": "secret"}})
 
     async def verify() -> None:
         async with serve(peer, "127.0.0.1", 0) as server:
@@ -161,9 +172,45 @@ def test_model_catalog_filters_hidden_models_and_uses_configured_default(
             monkeypatch.setenv("TRADE_HELPER_CODEX_URL", f"ws://127.0.0.1:{port}")
             catalog = await discover_models()
             assert catalog.default == "second"
+            assert catalog.configured_effort == "ultra"
+            assert catalog.models[0].efforts == ()
+            assert catalog.models[1].efforts == ("low", "ultra", "future-tier")
+            assert catalog.models[1].default_effort == "low"
             assert [(item.id, item.images) for item in catalog.models] == [
                 ("first", False), ("second", True)
             ]
             assert "secret" not in catalog.model_dump_json()
 
     anyio.run(verify)
+
+
+@pytest.mark.parametrize(("kind", "seconds"), [("leads", 900), ("mail", 300), ("connection_check", 45)])
+def test_worker_turn_deadline_and_heartbeat(kind, seconds, monkeypatch):
+    from uuid import uuid4
+
+    from trade_helper_team import assistant_worker as worker
+
+    work = worker.Work(id=uuid4(), account_id=uuid4(), kind=kind, payload={}, requested_effort="low")
+    ticks = iter([0, 1, 30, 31, 61])
+    refreshed = []
+
+    def check_cancelled(current, refresh):
+        assert current is work
+        refreshed.append(refresh)
+        return False
+
+    async def fake_turn(prompt, schema, cancelled, *, timeout, **kwargs):
+        assert timeout == seconds
+        assert kwargs["effort"] == "low"
+        assert seconds - 2 < anyio.current_effective_deadline() - anyio.current_time() <= seconds
+        for _ in range(4):
+            assert not await cancelled()
+        return worker.RunResult("{}", "thread", "turn", kind == "leads")
+
+    monkeypatch.setattr(worker, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(worker, "stopped", check_cancelled)
+    monkeypatch.setattr(worker, "run_turn", fake_turn)
+    monkeypatch.setattr(worker, "record_lead_progress", lambda *_: None)
+    monkeypatch.setattr(worker, "save_result", lambda *_: None)
+    anyio.run(worker.execute, work)
+    assert refreshed == [False, True, False, True]

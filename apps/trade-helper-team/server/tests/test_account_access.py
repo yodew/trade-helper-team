@@ -352,36 +352,50 @@ def verify_mail_queue(
     assert admin.get(probe_url).json() is None
     settings_url = "/api/v1/assistant/connection"
     change_url = settings_url + "/model"
-    choice = {"model": "qa-model"}
+    choice = {"model": "qa-model", "effort": "high"}
     assert employee.get(settings_url).status_code == 403
     assert employee.put(change_url, json=choice, headers=employee_csrf).status_code == 403
     assert admin.put(change_url, json=choice).status_code == 403
     with pytest.MonkeyPatch.context() as patch:
         catalog = ModelCatalog(
             default="qa-default",
-            models=[ModelOption(id="qa-model", label="Test", images=True)],
+            models=[
+                ModelOption(id="qa-model", label="Test", images=True, efforts=("low", "high")),
+                ModelOption(id="qa-default", label="Default", images=True, efforts=("low",)),
+                ModelOption(id="deployment", label="Deployed", images=True, efforts=("medium",)),
+            ],
         )
         patch.delenv("TRADE_HELPER_CODEX_MODEL", raising=False)
         patch.setattr("trade_helper_team.assistant.current_catalog", lambda: catalog)
         assert admin.get(settings_url).json()["model"] == "qa-default"
+        assert admin.put(change_url, json={"model": None, "effort": "high"}, headers=admin_csrf).status_code == 422
+        assert admin.put(change_url, json={"model": None, "effort": "low"}, headers=admin_csrf).status_code == 204
+        assert admin.get(settings_url).json()["effort"] == "low"
+        assert admin.put(change_url, json={"model": None}, headers=admin_csrf).status_code == 204
         patch.setenv("TRADE_HELPER_CODEX_MODEL", "deployment")
+        assert admin.put(change_url, json={"model": None, "effort": "medium"}, headers=admin_csrf).status_code == 204
         assert admin.get(settings_url).json()["model"] == "deployment"
         assert admin.put(change_url, json={"model": "missing"}, headers=admin_csrf).status_code == 422
         assert admin.put(change_url, json=choice, headers=admin_csrf).status_code == 204
         assert admin.get(settings_url).json()["model"] == "qa-model"
+        assert admin.put(change_url, json={**choice, "effort": "ultra"}, headers=admin_csrf).status_code == 422
+        assert admin.get(settings_url).json()["effort"] == "high"
         patch.setattr("trade_helper_team.assistant.current_catalog", lambda: None)
         assert admin.put(change_url, json={"model": "other"}, headers=admin_csrf).status_code == 503
         assert admin.get(settings_url).json()["override"] == "qa-model"
+        assert admin.put(change_url, json={"model": None, "effort": "low"}, headers=admin_csrf).status_code == 503
         probe = admin.post(probe_url, headers=admin_csrf)
+        assert probe.json()["requested_effort"] == "high"
         assert admin.put(change_url, json={"model": None}, headers=admin_csrf).status_code == 204
         assert admin.get(settings_url).json()["model"] == "deployment"
+    assert admin.get(settings_url).json()["effort"] is None
     assert probe.status_code == 202
     assert admin.post(probe_url, headers=admin_csrf).json()["id"] == probe.json()["id"]
     with database().begin() as connection:
         work = Work.model_validate(
             connection.execute(
                 text(
-                    "UPDATE assistant_jobs SET status='running' WHERE id=:id RETURNING id,account_id,kind,payload,requested_model"
+                    "UPDATE assistant_jobs SET status='running' WHERE id=:id RETURNING id,account_id,kind,payload,requested_model,requested_effort"
                 ),
                 {"id": probe.json()["id"]},
             )
@@ -390,8 +404,10 @@ def verify_mail_queue(
         )
     assert work.payload == {}
     assert work.requested_model == "qa-model"
+    assert work.requested_effort == "high"
     save_result(work, RunResult('{"status":"ok"}', "test-thread", "test-turn", False, "qa-served"))
     assert admin.get(probe_url).json()["actual_model"] == "qa-served"
+    assert admin.get(probe_url).json()["requested_effort"] == "high"
     assert admin.get(probe_url).json()["status"] == "succeeded"
     assert employee.get(f"/api/v1/assistant/jobs/{work.id}").status_code == 404
     with database().connect() as connection:
@@ -799,7 +815,12 @@ def verify_lead_retry(admin: TestClient, employee: TestClient) -> None:
         ).status_code
         == 403
     )
+    with database().begin() as connection:
+        connection.execute(text("UPDATE operations_control SET assistant_effort='low' WHERE id=1"))
     response = admin.post(retry, headers=headers)
+    assert response.json()["requested_effort"] == "low"
+    with database().begin() as connection:
+        connection.execute(text("UPDATE operations_control SET assistant_effort=NULL WHERE id=1"))
     assert response.status_code == 202
     assert response.json()["id"] == job_id
     assert response.json()["status"] == "queued"

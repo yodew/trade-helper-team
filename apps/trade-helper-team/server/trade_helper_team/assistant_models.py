@@ -108,6 +108,7 @@ class Job(BaseModel):
     reason: str | None
     created_at: datetime
     actual_model: str | None = None
+    requested_effort: str | None = None
     can_retry: bool = False
     attachment_note: str | None = None
 

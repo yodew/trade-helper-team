@@ -148,7 +148,12 @@ h1 { margin:0; font-size:24px; font-weight:650; line-height:1.3; }
 }
 
 .model-label { display:block; font-weight:600; margin:12px 0 6px; }
-.model-controls { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; }
+.model-controls { display:grid; grid-template-columns:minmax(0,3fr) minmax(200px,2fr) auto; gap:12px; align-items:end; }
+.model-controls > div { min-width:0; }
+@media (max-width:760px) {
+  .model-controls { grid-template-columns:minmax(0,1fr); gap:8px; }
+  .model-controls .model-label { margin-top:4px; }
+}
 .model-controls .ant-select { min-width:0; width:100%; }
 .access-panel { overflow-wrap:anywhere; margin-bottom:16px; }
 .access-panel h2 { font-size:16px; margin:0 0 8px; }
