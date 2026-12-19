@@ -89,3 +89,36 @@ def test_office_dns_must_match_local_binding(monkeypatch):
     )
     with pytest.raises(ValueError):
         lan.select_endpoint("team.example", "10.1.2.4", DEVICES)
+
+
+def test_mac_proxy_rebinds_at_launch_and_status_tracks_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(lan.sys, "platform", "darwin")
+    services = tmp_path / "services"
+    services.mkdir()
+    old = {"TRADE_HELPER_HOST": "10.0.1.42", "TRADE_HELPER_BIND_IP": "10.0.1.42"}
+    (services / "local.trade-helper-team.web.plist").write_bytes(
+        plistlib.dumps({"EnvironmentVariables": old})
+    )
+    (services / "Caddyfile.template").write_text("https://__HOST__:8443 {\n bind __BIND_IP__\n}")
+    monkeypatch.setenv("TRADE_HELPER_HTTPS_PORT", "8443")
+    path = lan.prepare_proxy(tmp_path, DEVICES | {"10.0.1.42": "utun0"})
+    monkeypatch.setenv("TRADE_HELPER_PROXY_CONFIG", str(path))
+    assert "bind 10.1.2.3" in path.read_text()
+    assert external_login_url() == "https://10.1.2.3:8443/login"
+    lan.prepare_proxy(tmp_path, {"192.168.2.10": "en0"})
+    assert external_login_url() == "https://192.168.2.10:8443/login"
+    for devices in ({"172.17.0.1": "docker0"}, DEVICES | {"192.168.1.2": "en1"}):
+        with pytest.raises(ValueError):
+            lan.prepare_proxy(tmp_path, devices)
+    path.write_text("# team-endpoint 0.0.0.0 0.0.0.0\n")
+    assert external_login_url() is None
+
+
+def test_compose_refresh_keeps_configured_dns(tmp_path, monkeypatch):
+    monkeypatch.setattr(lan.sys, "platform", "linux")
+    env = tmp_path / "compose.env"
+    env.write_text("TRADE_HELPER_HOST=10.1.1.1\nTRADE_HELPER_BIND_IP=10.1.1.1\n")
+    assert lan.startup_endpoint(tmp_path, DEVICES) == ("10.1.2.3", "10.1.2.3")
+    env.write_text("TRADE_HELPER_HOST=team.example\nTRADE_HELPER_BIND_IP=10.1.1.1\n")
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *args: [(0, 0, 0, "", ("10.1.2.3", 0))])
+    assert lan.startup_endpoint(tmp_path, DEVICES) == ("team.example", "10.1.2.3")

@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import WebSocketException
 
-from .assistant_models import LeadProgressKind
+from .assistant_models import ProgressKind
 
 MAX_FRAME: Final = 1024 * 1024
 PROFILE_NAME: Final = "trade_helper_assistant"
@@ -129,7 +129,7 @@ def search_detail(item: dict[str, object]) -> str | None:
             if isinstance(url, str):
                 try:
                     parts = urlsplit(url)
-                    return parts.hostname if parts.scheme in {"http", "https"} else None
+                    return parts.hostname[:253] if parts.scheme in {"http", "https"} and parts.hostname and "\x00" not in parts.hostname else None
                 except ValueError:
                     return None
             return None
@@ -143,7 +143,10 @@ def search_detail(item: dict[str, object]) -> str | None:
                 query = " · ".join(queries)
             elif isinstance(action.get("query"), str):
                 query = action["query"]
-    return (" ".join(query.split())[:240] or None) if isinstance(query, str) else None
+    if not isinstance(query, str):
+        return None
+    query = re.sub(r"https?://[^\s]+", "[网址]", query, flags=re.IGNORECASE)
+    return " ".join(query.replace("\x00", "").split())[:240] or None
 
 
 @asynccontextmanager
@@ -284,7 +287,8 @@ async def run_turn(
     model: str | None = None,
     effort: str | None = None,
     timeout: int = 300,
-    progress: Callable[[LeadProgressKind, str | None], Awaitable[None]] | None = None,
+    progress: Callable[[ProgressKind, str | None], Awaitable[None]] | None = None,
+    output: Callable[[str, str], Awaitable[None]] | None = None,
     attachment_input: list[dict[str, str]] | None = None,
 ) -> RunResult:
     """Connect to an existing server for a fresh, bounded thread."""
@@ -332,8 +336,16 @@ async def run_turn(
                 await progress("started", None)
             answer = ""
             searched = False
+            output_id = None
+            next_check = 0.0
+            next_activity = 0.0
             while True:
-                if await cancelled():
+                # Keep cancellation responsive without a database read per token.
+                now = anyio.current_time()
+                check = now >= next_check
+                if check:
+                    next_check = now + 0.5
+                if check and await cancelled():
                     await emit(
                         socket,
                         {
@@ -368,12 +380,30 @@ async def run_turn(
                         actual_model = model_name(info.get("toModel")) or actual_model
                     item = info.get("item")
                     if isinstance(item, dict) and item.get("type") == "webSearch":
+                        action = item.get("action")
+                        page = isinstance(action, dict) and action.get("type") in ("openPage", "findInPage")
                         if frame.method == "item/started" and progress is not None:
-                            await progress("search_started", search_detail(item))
+                            await progress("page_started" if page else "search_started", search_detail(item))
                         elif frame.method == "item/completed":
                             searched = True
                             if progress is not None:
-                                await progress("search_completed", search_detail(item))
+                                await progress("page_completed" if page else "search_completed", search_detail(item))
+                    if frame.method == "item/started" and isinstance(item, dict) and item.get("type") == "agentMessage":
+                        output_id = item.get("id") if item.get("phase") in (None, "final_answer") else None
+                    if (
+                        output is not None and frame.method == "item/agentMessage/delta"
+                        and isinstance(output_id, str) and info.get("itemId") == output_id
+                        and info.get("turnId") == turn_id and isinstance(info.get("delta"), str)
+                    ):
+                        await output(output_id, info["delta"])
+                    # Record only activity, never reasoning, tool payloads or commentary.
+                    elif progress and now >= next_activity and (
+                        (frame.method == "item/started" and isinstance(item, dict) and item.get("type") == "reasoning")
+                        or frame.method in ("item/reasoning/summaryTextDelta", "item/reasoning/textDelta",
+                                            "item/agentMessage/delta", "thread/tokenUsage/updated")
+                    ):
+                        await progress("processing", None)
+                        next_activity = now + 10
                     if (
                         frame.method == "item/completed"
                         and isinstance(item, dict)

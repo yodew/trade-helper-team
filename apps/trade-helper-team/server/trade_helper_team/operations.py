@@ -18,7 +18,7 @@ from .accounts import SessionCookie, current_account, require_admin
 from .capacity import DailyCapacity, Volume, volume
 from .codex_rpc import configured_endpoint
 from .database import database
-from .lan import valid_endpoint
+from .lan import proxy_endpoint, valid_endpoint
 
 router = APIRouter(prefix="/api/v1")
 
@@ -27,7 +27,13 @@ def external_login_url() -> str | None:
     """Use the installed HTTPS listener, never an incoming Host header."""
     host = os.environ.get("TRADE_HELPER_HOST", "").lower().rstrip(".")
     port = os.environ.get("TRADE_HELPER_HTTPS_PORT")
-    if port not in {"443", "8443"} or not valid_endpoint(host, os.environ.get("TRADE_HELPER_BIND_IP", "")):
+    address = os.environ.get("TRADE_HELPER_BIND_IP", "")
+    if config := os.environ.get("TRADE_HELPER_PROXY_CONFIG"):
+        try:
+            host, address = proxy_endpoint(Path(config))
+        except (OSError, ValueError):
+            return None
+    if port not in {"443", "8443"} or not valid_endpoint(host, address):
         return None
     return f"https://{host}{':8443' if port == '8443' else ''}/login"
 

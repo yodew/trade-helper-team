@@ -5,7 +5,8 @@ from typing import Annotated
 from uuid import UUID, uuid4
 
 import anyio
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Response
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
@@ -18,9 +19,10 @@ from .assistant_models import (
     Kind,
     LeadJob,
     LeadJobPage,
-    LeadProgress,
+    JobProgress,
     LeadTask,
 )
+from .assistant_progress import snapshot, stream
 from .codex_rpc import (
     AssistantProtocolError,
     ModelCatalog,
@@ -349,23 +351,20 @@ def job_state(job_id: UUID, session: SessionCookie = None) -> Job:
 
 
 @router.get("/leads/{job_id}/progress")
-def lead_progress(job_id: UUID, session: SessionCookie = None) -> LeadProgress:
-    """Return execution events only to the administrator who submitted the job."""
-    with database().connect() as connection:
-        actor = current_account(connection, session)
-        require_admin(actor)
-        row = connection.execute(
-            text("""
-                SELECT id,kind,status,reason,created_at,
-                    (status='failed' AND lead_criteria IS NOT NULL) AS can_retry,
-                    CASE WHEN jsonb_typeof(result)='array' THEN result ELSE '[]'::jsonb END AS events
-                FROM assistant_jobs WHERE id=:id AND account_id=:actor AND kind='leads'
-            """),
-            {"id": job_id, "actor": actor.id},
-        ).mappings().one_or_none()
-    if row is None:
-        raise HTTPException(404, "Lead task not found")
-    return LeadProgress.model_validate(row)
+def lead_progress(job_id: UUID, response: Response, session: SessionCookie = None) -> JobProgress:
+    response.headers["Cache-Control"] = "private, no-store"
+    return snapshot(job_id, session, leads_only=True)
+
+
+@router.get("/jobs/{job_id}/progress")
+def job_progress(job_id: UUID, response: Response, session: SessionCookie = None) -> JobProgress:
+    response.headers["Cache-Control"] = "private, no-store"
+    return snapshot(job_id, session)
+
+
+@router.get("/jobs/{job_id}/events")
+def job_events(job_id: UUID, session: SessionCookie = None) -> StreamingResponse:
+    return stream(job_id, session)
 
 
 @router.post("/leads/{job_id}/retry", status_code=202)

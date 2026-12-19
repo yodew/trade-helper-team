@@ -12,6 +12,7 @@ import re
 import socket
 import subprocess
 import sys
+import tempfile
 from ipaddress import IPv4Address, IPv4Network
 from pathlib import Path
 
@@ -69,6 +70,10 @@ def interfaces() -> dict[str, str]:
     }
 
 
+def office_interface(name: str) -> bool:
+    return bool(re.fullmatch(r"(?:en|eth|wl|bond)[a-zA-Z0-9_.-]+", name))
+
+
 def select_endpoint(
     host: str, bind_ip: str, devices: dict[str, str]
 ) -> tuple[str, str]:
@@ -88,14 +93,13 @@ def select_endpoint(
         candidates = [
             address
             for address, name in devices.items()
-            if office_ip(address)
-            and re.fullmatch(r"(?:en|eth|wl|bond)[a-zA-Z0-9_.-]+", name)
+            if office_ip(address) and office_interface(name)
         ]
         if len(candidates) != 1:
             raise ValueError("无法唯一确定办公网卡，请显式设置 TRADE_HELPER_BIND_IP。")
         bind_ip = candidates[0]
     host = host or bind_ip
-    if not valid_endpoint(host, bind_ip) or bind_ip not in devices:
+    if not valid_endpoint(host, bind_ip) or not office_interface(devices.get(bind_ip, "")):
         raise ValueError(
             "请使用本机已分配的办公内网 IPv4 地址，核对 TRADE_HELPER_HOST 和 TRADE_HELPER_BIND_IP。"
         )
@@ -103,7 +107,7 @@ def select_endpoint(
 
 
 def installed_endpoint(root: Path) -> tuple[str, str]:
-    """Reuse the registered interface on upgrade. Never silently switch networks."""
+    """Read the previous binding without trusting a request Host header."""
     web = root / "services/local.trade-helper-team.web.plist"
     compose = root / "compose.env"
     if sys.platform == "darwin" and web.is_file():
@@ -123,12 +127,48 @@ def installed_endpoint(root: Path) -> tuple[str, str]:
     return host, bind_ip
 
 
+def startup_endpoint(root: Path, devices: dict[str, str]) -> tuple[str, str]:
+    """Keep a configured DNS name, but replace a DHCP address no longer assigned."""
+    host, address = installed_endpoint(root)
+    if host and not re.fullmatch(r"[0-9.]+", host):
+        return select_endpoint(host, "", devices)
+    if office_ip(address) and office_interface(devices.get(address, "")):
+        return select_endpoint(host, address, devices)
+    return select_endpoint("", "", devices)
+
+
+def prepare_proxy(root: Path, devices: dict[str, str]) -> Path:
+    """Render one atomic configuration for both launchd's Caddy and system status."""
+    host, address = startup_endpoint(root, devices)
+    services = root / "services"
+    template = (services / "Caddyfile.template").read_text()
+    target = services / "Caddyfile"
+    with tempfile.NamedTemporaryFile(mode="w", dir=services, delete=False) as tmp:
+        tmp.write(f"# team-endpoint {host} {address}\n")
+        tmp.write(template.replace("__HOST__", host).replace("__BIND_IP__", address))
+    os.replace(tmp.name, target)
+    return target
+
+
+def proxy_endpoint(path: Path) -> tuple[str, str]:
+    with path.open() as config:
+        line = config.readline(512).split()
+    if len(line) != 4 or line[:2] != ["#", "team-endpoint"]:
+        raise ValueError("未找到当前监听地址")
+    return line[2], line[3]
+
+
 if __name__ == "__main__":
     try:
+        if sys.argv[1] == "--proxy":
+            config = prepare_proxy(Path(sys.argv[2]), interfaces())
+            caddy = "/opt/homebrew/bin/caddy"
+            os.execl(caddy, caddy, "run", "--config", str(config))
         name = os.environ.get("TRADE_HELPER_HOST", "")
         address = os.environ.get("TRADE_HELPER_BIND_IP", "")
-        if not (name or address):
-            name, address = installed_endpoint(Path(sys.argv[1]))
-        print(*select_endpoint(name, address, interfaces()))
+        if name or address:
+            print(*select_endpoint(name, address, interfaces()))
+        else:
+            print(*startup_endpoint(Path(sys.argv[1]), interfaces()))
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
-        sys.exit(f"办公内网配置检查失败，未变更服务。{error}")
+        sys.exit(f"办公内网配置检查失败。{error}")

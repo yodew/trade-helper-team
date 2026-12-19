@@ -2,7 +2,7 @@ import { Alert, Button, Collapse, Space, Typography } from 'antd';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, errorText } from './api';
 import { effortLabel } from './reasoning-effort';
-import { jobSchema } from './leads';
+import { jobSchema } from './job-console';
 
 const checkPath = '/api/v1/assistant/connection-check';
 const checkKey = ['codex-connection-check'];

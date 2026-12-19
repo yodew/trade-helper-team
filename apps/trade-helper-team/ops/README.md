@@ -45,7 +45,7 @@ export TRADE_HELPER_DATA_DIR="$HOME/.trade-helper-team"
 ./install.sh --init-new
 ```
 
-Caddy 在指定办公网 IP 上提供 HTTPS 8443，同时保留本机运维入口 `https://localhost:8443/login`。Web API 在 `127.0.0.1:18080` 监听，数据库使用本机 Unix socket。安装器注册 `local.trade-helper-team.db`、`local.trade-helper-team.web`、`local.trade-helper-team.worker`、`local.trade-helper-team.backup` 和 `local.trade-helper-team.proxy`，服务范围记录在数据目录的 `launchd-scope`。
+macOS 每次启动代理都会重新核对办公网 IP。换网后可仅重启代理，用户级执行 `launchctl kickstart -k "gui/$(id -u)/local.trade-helper-team.proxy"`，系统级执行 `sudo launchctl kickstart -k system/local.trade-helper-team.proxy`。从「系统状态」复制更新后的登录地址并验证证书。Caddy 在指定办公网 IP 上提供 HTTPS 8443，同时保留本机运维入口 `https://localhost:8443/login`。Web API 在 `127.0.0.1:18080` 监听，数据库使用本机 Unix socket。安装器注册 `local.trade-helper-team.db`、`local.trade-helper-team.web`、`local.trade-helper-team.worker`、`local.trade-helper-team.backup` 和 `local.trade-helper-team.proxy`，服务范围记录在数据目录的 `launchd-scope`。
 
 ### Ubuntu LTS
 
@@ -227,7 +227,7 @@ launchctl print "gui/$(id -u)/local.trade-helper-team.web"
 launchctl print "gui/$(id -u)/local.trade-helper-team.worker"
 ```
 
-**重装或升级已有实例都执行 `./install.sh`。** 升级时不传两个网络变量会沿用已登记的地址。原实例只有 localhost 或地址已变更时，显式设置新的办公网 `TRADE_HELPER_BIND_IP`，更新或取消旧的 `TRADE_HELPER_HOST`。维护前检查原部署账号、服务范围、数据目录、主机名和 AI 连接，确认在途发送、研究和自动备份已结束。安装器核对原库时需要数据库在线。若已完全停服，先按原配置单独启动数据库。沿用原 `TRADE_HELPER_DATA_DIR`，未显式传入 `TRADE_HELPER_BACKUP_DIR` 时读取 `backup-directory`。旧版没有记录时，从原配置核对并显式传入现有备份路径。原外置盘未挂载或找不到原备份时停止排查，禁止改用新目录绕过检查。
+**重装或升级已有实例都执行 `./install.sh`。** 清除终端中过期的网络变量。未显式指定时，安装器核对已登记的地址。原 IP 失效时自动选择唯一的办公网 IPv4，域名部署则重新解析域名。多网卡无法判断时指定实际办公网 `TRADE_HELPER_BIND_IP`。Ubuntu 的端口映射在创建容器时确定，换网后须从原发布包执行安装器，单独重启容器不会改变绑定。维护前检查原部署账号、服务范围、数据目录、主机名和 AI 连接，确认在途发送、研究和自动备份已结束。安装器核对原库时需要数据库在线。若已完全停服，先按原配置单独启动数据库。沿用原 `TRADE_HELPER_DATA_DIR`，未显式传入 `TRADE_HELPER_BACKUP_DIR` 时读取 `backup-directory`。旧版没有记录时，从原配置核对并显式传入现有备份路径。原外置盘未挂载或找不到原备份时停止排查，禁止改用新目录绕过检查。
 
 升级时在新发布包中指定发布版本，例如以下命令。
 

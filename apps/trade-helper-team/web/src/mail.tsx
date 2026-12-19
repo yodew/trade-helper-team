@@ -8,7 +8,7 @@ import { MailboxControls } from './mailbox-controls';
 import { TaggedRecipients } from './tagged-recipients';
 import { Inbox } from './inbox';
 import type { Reply } from './inbox';
-import { jobSchema, jobStatus } from './leads';
+import { JobConsole, jobSchema, onQueue, useJobProgress } from './job-console';
 import { useRefreshResources } from './resource-catalog';
 import { AttachmentPreviewButton } from './attachment-preview';
 import { ATTACHMENT_LIMIT, ResourceAttachments, SelectedFiles, useSelectedResources } from './resource-attachments';
@@ -206,17 +206,15 @@ function Composer({ opened, reply, recipient }: { readonly opened: Draft | null;
     },
     onSuccess: (job) => setAssistantJob(job.id),
   });
-  const job = useQuery({
-    queryKey: ['mail-assistant', assistantJob], enabled: assistantJob !== null,
-    refetchInterval: (query) => ['queued', 'running'].includes(query.state.data?.status ?? 'queued') ? 2000 : false,
-    queryFn: async () => jobSchema.parse(await api.get(`/api/v1/assistant/jobs/${assistantJob}`).json()),
-  });
+  const job = useJobProgress(assistantOpen ? assistantJob : null);
+  const generating = !!assistantJob && (!job.data || onQueue(job.data));
   const loadGenerated = useMutation({
     mutationFn: async () => {
       if (!draft) throw new Error('草稿不存在');
       const generated = draftSchema.parse(await api.get(`/api/v1/mail/drafts/${draft.id}`).json());
       form.setFieldsValue({ subject: generated.content.subject, body: generated.content.body });
       setDraft(generated);
+      setAssistantJob(null);
       setAssistantOpen(false);
       await cache.invalidateQueries({ queryKey: ['mail-drafts'] });
     },
@@ -278,31 +276,39 @@ function Composer({ opened, reply, recipient }: { readonly opened: Draft | null;
         <Button disabled={save.isPending} onClick={() => submit(false)}>保存草稿</Button>
         <Button onClick={() => { setAssistantOpen(true); if (!assistantJob) assistant.reset(); }}>AI 助手</Button></Space>
     </Form>
-    <Modal title="AI 邮件草稿" open={assistantOpen} onCancel={() => setAssistantOpen(false)} footer={
+    <Modal width={660} title="AI 邮件草稿" open={assistantOpen} onCancel={() => setAssistantOpen(false)} footer={
       job.data?.status === 'succeeded'
         ? <Button type="primary" loading={loadGenerated.isPending} onClick={() => loadGenerated.mutate()}>读取生成草稿</Button>
-        : job.data && ['queued', 'running'].includes(job.data.status)
-          ? <Button loading={cancelAssistant.isPending} onClick={() => cancelAssistant.mutate()}>取消任务</Button>
+        : generating
+          ? <Button disabled={!job.data} loading={cancelAssistant.isPending} onClick={() => cancelAssistant.mutate()}>取消任务</Button>
           : <Button type="primary" loading={assistant.isPending} onClick={() => assistant.mutate()}>运行助手</Button>
     }>
       {(assistant.isError || job.isError || loadGenerated.isError || cancelAssistant.isError) &&
         <Alert type="error" message={httpStatus(assistant.error, 413) && attachmentIds.length
           ? '附件原件合计超过 15 MiB，请减少附件后重试。'
           : errorText(assistant.error ?? job.error ?? loadGenerated.error ?? cancelAssistant.error)} />}
-      {job.data && <p>任务状态 {jobStatus[job.data.status]}{job.data.status === 'failed' ? ' · 可检查助手状态后重新提交' : ''}</p>}
+      {job.data && <JobConsole key={job.data.id} job={job.data} mode={job.mode}
+        received={job.dataUpdatedAt} offline={job.isError} />}
+      {generating && <p className="muted-text">关闭窗口后继续生成，可在本页重新打开助手查看进度。</p>}
+      {job.data?.status === 'failed' && !attachmentFailures[job.data.reason ?? ''] &&
+        <Alert type="error" message={job.data.reason === 'draft_changed' ? '草稿已有更改，未覆盖新内容。' :
+          job.data.reason === 'timeout' ? '邮件生成超时，原草稿已保留。' :
+          job.data.reason === 'worker_interrupted' ? '助手进程中断，可重新提交。' : '生成失败，请检查助手状态后重新提交。'}/>}
       {job.data?.reason && attachmentFailures[job.data.reason] &&
         <Alert showIcon type="error" message={attachmentFailures[job.data.reason]} />}
       {job.data?.attachment_note && <Alert showIcon type="warning" message={job.data.attachment_note} />}
-      {assistantOpen && attachmentIds.length > 0 && <>
-        <p>助手将参考 {attachmentIds.length} 个已选附件的内容和资源库描述。</p>
-        <SelectedFiles ids={attachmentIds} metadata={assistantFiles} />
+      {!generating && job.data?.status !== 'succeeded' && <>
+        {assistantOpen && attachmentIds.length > 0 && <>
+          <p>助手将参考 {attachmentIds.length} 个已选附件的内容和资源库描述。</p>
+          <SelectedFiles ids={attachmentIds} metadata={assistantFiles} />
+        </>}
+        <Select aria-label="写作用途" value={purpose} onChange={setPurpose} options={[
+          { value: 'sample', label: '样品邮件' }, { value: 'outreach', label: '开发信' }, { value: 'follow_up', label: '跟进' },
+          { value: 'reply', label: '回复' }, { value: 'rewrite', label: '改写' },
+        ]} />
+        <Input.TextArea aria-label="写作要求" value={instructions} onChange={(event) => setInstructions(event.target.value)}
+          placeholder="写作要求和样品说明" maxLength={4000} rows={4} />
       </>}
-      <Select aria-label="写作用途" value={purpose} onChange={setPurpose} options={[
-        { value: 'sample', label: '样品邮件' }, { value: 'outreach', label: '开发信' }, { value: 'follow_up', label: '跟进' },
-        { value: 'reply', label: '回复' }, { value: 'rewrite', label: '改写' },
-      ]} />
-      <Input.TextArea aria-label="写作要求" value={instructions} onChange={(event) => setInstructions(event.target.value)}
-        placeholder="写作要求和样品说明" maxLength={4000} rows={4} />
     </Modal>
     <Modal title={batch?.confirmed_at ? '邮件已入队' : '确认投递'} open={batch !== null} width={920}
       onCancel={() => { confirm.reset(); setBatch(null); }} okText={batch?.confirmed_at ? '完成' : '确认发送'}

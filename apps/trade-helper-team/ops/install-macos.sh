@@ -142,15 +142,15 @@ TRADE_HELPER_DATABASE_URL="$("$server/.venv/bin/python" -c 'from urllib.parse im
 export TRADE_HELPER_RESOURCE_DIR="$data_dir/resources"
 export TRADE_HELPER_MAIL_KEY_FILE="$data_dir/keys/mail.key"
 export TRADE_HELPER_FRONTEND_DIR="$data_dir/release/web/dist"
-cat >"$data_dir/services/Caddyfile" <<CADDY
+cat >"$data_dir/services/Caddyfile.template" <<'CADDY'
 {
 	admin off
 	auto_https disable_redirects
 	skip_install_trust
-	default_sni $host
+	default_sni __HOST__
 }
-https://$host:8443 {
-	bind $bind_ip
+https://__HOST__:8443 {
+	bind __BIND_IP__
 	tls internal
 	@outside not remote_ip private_ranges
 	respond @outside 403
@@ -191,7 +191,8 @@ runtime["PATH"] = f"{pg_bin}:/opt/homebrew/bin:/usr/bin:/bin"
 environments = {
     "db": {"LC_ALL": "en_US.UTF-8"},
     "proxy": {"XDG_DATA_HOME": str(root / "caddy"), "XDG_CONFIG_HOME": str(root / "services")},
-    "web": {**runtime, "TRADE_HELPER_HOST": host, "TRADE_HELPER_BIND_IP": bind_ip, "TRADE_HELPER_HTTPS_PORT": "8443"},
+    "web": {**runtime, "TRADE_HELPER_HOST": host, "TRADE_HELPER_BIND_IP": bind_ip, "TRADE_HELPER_HTTPS_PORT": "8443",
+            "TRADE_HELPER_PROXY_CONFIG": str(root / "services/Caddyfile")},
     "worker": runtime,
     "backup": {
         "PATH": runtime["PATH"],
@@ -206,7 +207,7 @@ commands = {
     "web": [python, "-m", "uvicorn", "trade_helper_team.main:app", "--host", "127.0.0.1", "--port", "18080"],
     "worker": [python, "-m", "trade_helper_team.supervisor"],
     "backup": [python, "-m", "trade_helper_team.daily_backup", "--watch"],
-    "proxy": ["/opt/homebrew/bin/caddy", "run", "--config", str(root / "services/Caddyfile")],
+    "proxy": [python, "-m", "trade_helper_team.lan", "--proxy", str(root)],
 }
 for role, argv in commands.items():
     label = f"local.trade-helper-team.{role}"

@@ -20,11 +20,11 @@ from trade_helper_team.assistant_attachments import (
     MailAttachment,
     attachment_inputs,
 )
-from trade_helper_team.assistant_models import LeadProgressEvent
+from trade_helper_team.assistant_models import DraftPreview, ProgressEvent
 from trade_helper_team.assistant_worker import (
     Work,
     fail,
-    record_lead_progress,
+    record_progress,
     save_result,
 )
 from trade_helper_team.capacity import sample
@@ -501,6 +501,18 @@ def verify_mail_queue(
             .mappings()
             .one()
         )
+    monitor = f"/api/v1/assistant/jobs/{assistant_job.id}"
+    for other in (admin, colleague):
+        for endpoint in ("/progress", "/events"):
+            assert other.get(monitor + endpoint).status_code == 404
+    event = ProgressEvent(kind="writing", at=datetime.now(UTC))
+    partial = DraftPreview(subject="In progress", body="Only the owner can see this")
+    record_progress(assistant_job.id, event, 44, partial)
+    live = employee.get(monitor + "/progress").json()
+    assert live["preview"] == partial.model_dump()
+    assert live["started_at"] and live["ai_at"] and live["output_chars"] == 44
+    assert "payload" not in live and "thread_id" not in live
+    assert employee.get(f"/api/v1/mail/drafts/{draft['id']}").json()["version"] == draft["version"]
     save_result(
         assistant_job,
         RunResult(
@@ -510,6 +522,17 @@ def verify_mail_queue(
             False,
         ),
     )
+    record_progress(assistant_job.id, event, 50, partial)
+    end = employee.get(monitor + "/events")
+    assert end.headers["content-type"].startswith("text/event-stream")
+    assert "no-store" in end.headers["cache-control"]
+    done = json.loads(end.text.removeprefix("data: "))
+    assert done["status"] == "succeeded" and done["preview"] is None and done["finished_at"]
+    assert done["attachment_note"] == "核对型号"
+    with database().connect() as connection:
+        assert "preview" not in connection.execute(text(
+            "SELECT activity FROM assistant_jobs WHERE id=:id"
+        ), {"id": assistant_job.id}).scalar_one()
     snapshots = assistant_job.payload["attachments"]
     assert isinstance(snapshots, list) and len(snapshots) == 1
     selected_attachment = MailAttachment.model_validate(snapshots[0])
@@ -791,17 +814,21 @@ def verify_lead_retry(admin: TestClient, employee: TestClient) -> None:
             {"id": job_id},
         )
     assert admin.get(progress).json()["events"] == []
-    event = LeadProgressEvent(
+    event = ProgressEvent(
         kind="search_completed", at=datetime.now(UTC), detail="Japan fabric importers"
     )
-    record_lead_progress(UUID(job_id), event)
+    record_progress(UUID(job_id), event)
     running = admin.get(progress).json()
     assert running["status"] == "running"
     assert running["events"] == [event.model_dump(mode="json")]
     assert employee.get(progress).status_code == 403
+    assert employee.get(f"/api/v1/assistant/jobs/{job_id}/events").status_code == 404
+    assert running["searches"] == 1
+    assert running["preview"] is None and running["started_at"]
+    assert "no-store" in admin.get(progress).headers["cache-control"]
     with database().begin() as connection:
         fail(connection, job_id, "search_unavailable")
-    record_lead_progress(UUID(job_id), event)
+    record_progress(UUID(job_id), event)
     failed = admin.get(progress).json()
     assert failed["status"] == "failed"
     assert failed["events"] == running["events"]

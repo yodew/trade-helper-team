@@ -423,6 +423,24 @@ record(mailbox,100,1,parse_message(item.as_bytes()))
   await expect(photo.getByRole('img')).toBeVisible();
   await receiver.keyboard.press('Escape');
   await expect(photo).toBeHidden();
+  const mailSubmission = receiver.waitForResponse(r => r.url().endsWith('/api/v1/assistant/drafts'));
+  await ai.getByRole('button',{name:'运行助手'}).click();
+  const mailJob = await (await mailSubmission).json();
+  await expect(ai.getByText('实时推送')).toBeVisible();
+  updateResearch(mailJob.id, 'mail');
+  await expect(ai.getByText('Hello from the live preview')).toBeVisible();
+  await expect(ai.getByText(/已准备附件/)).toBeVisible();
+  await ai.screenshot({path:evidence.outputPath('mail-console.png'),animations:'disabled'});
+  await receiver.keyboard.press('Escape');
+  await expect(ai).toBeHidden();
+  await receiver.route('**/assistant/jobs/*/events', route => route.abort());
+  await receiver.getByRole('button',{name:'AI 助手',exact:true}).click();
+  await expect(ai.getByText(/定时查询中/)).toBeVisible();
+  await expect(ai.getByText('Hello from the live preview')).toBeVisible();
+  await ai.getByRole('button',{name:'取消任务'}).click();
+  await expect(ai.getByRole('status')).toHaveText('已取消');
+  await expect(ai.getByText('Hello from the live preview')).toBeHidden();
+  await receiver.unroute('**/assistant/jobs/*/events');
   await receiver.keyboard.press('Escape');
   await expect(ai).toBeHidden();
   await receiver.getByRole('button',{name:'移除 local.png'}).click();
@@ -587,14 +605,27 @@ record(mailbox,100,1,parse_message(item.as_bytes()))
   const leadDetails = admin.getByRole('dialog', { name: '任务执行详情' });
   await expect(leadDetails.getByText('等待助手领取任务。')).toBeVisible();
 
+  await expect(leadDetails.getByText('实时推送')).toBeVisible();
   updateResearch(job.id, 'running');
   await expect(leadDetails.getByRole('status')).toHaveText('执行中');
   await expect(leadDetails.getByText('Japan fabric importers')).toBeVisible();
+  await expect(leadDetails.getByText('检索 1 次 · 查阅 1 个网站')).toBeVisible();
+  await admin.setViewportSize({ width: 390, height: 844 });
+  await leadDetails.screenshot({path:evidence.outputPath('lead-console-390.png'),animations:'disabled'});
+  await admin.setViewportSize({ width: 1440, height: 900 });
   await admin.screenshot({ path: evidence.outputPath('lead-progress-1440.png'), animations: 'disabled' });
+  updateResearch(job.id, 'quiet');
+  await expect(leadDetails.getByText(/正在等待新的 AI 输出/)).toBeVisible();
+  updateResearch(job.id, 'stale');
+  await expect(leadDetails.getByText(/进程心跳延迟/)).toBeVisible();
+  await expect(leadDetails.getByText(/正在等待新的 AI 输出/)).toBeHidden();
   updateResearch(job.id, 'succeeded');
 
   const candidates = admin.getByRole('dialog', { name: '候选公司' });
   await expect(candidates).toBeVisible();
+  await candidates.getByText('执行记录',{exact:true}).click();
+  await expect(candidates.getByText('Japan fabric importers')).toBeVisible();
+  await candidates.getByText('执行记录',{exact:true}).click();
   const candidate = candidates.getByRole('row', { name: /A Textile Company/ });
   await expect(candidate.getByText('a@textile.example')).toBeVisible();
   await expect(candidate.getByText('已核验', { exact: true })).toBeVisible();
@@ -602,7 +633,9 @@ record(mailbox,100,1,parse_message(item.as_bytes()))
   await candidates.getByRole('button', { name: '下一页' }).click();
   await expect(candidates.getByText('F Textile Company')).toBeVisible();
   await candidates.getByRole('button', { name: '上一页' }).click();
+  const reviewResponse = admin.waitForResponse(r => r.url().endsWith('/review') && r.request().method() === 'POST');
   await candidate.getByRole('button', { name: '审核并录入' }).click();
+  expect(await (await reviewResponse).json()).toMatchObject({status:'recorded',details:{company:'A Textile Company'}});
   await expect(candidate.getByText('已录入')).toBeVisible();
   await admin.screenshot({ path: evidence.outputPath('lead-results-1440.png'), animations: 'disabled' });
   await admin.setViewportSize({ width: 390, height: 844 });
@@ -654,7 +687,7 @@ record(mailbox,100,1,parse_message(item.as_bytes()))
 });
 
 
-function updateResearch(id: string, step: 'running' | 'succeeded') {
+function updateResearch(id: string, step: 'running' | 'succeeded' | 'mail' | 'quiet' | 'stale') {
   execFileSync('uv', ['run', '--locked', 'python', '-', id, step], {
     cwd: new URL('../../server/', import.meta.url),
     input: `
@@ -663,18 +696,37 @@ import sys
 from datetime import UTC, datetime
 from uuid import UUID
 from sqlalchemy import text
-from trade_helper_team.assistant_models import LeadProgressEvent
-from trade_helper_team.assistant_worker import Work, record_lead_progress, save_result
+from trade_helper_team.assistant_models import DraftPreview, ProgressEvent
+from trade_helper_team.operations import heartbeat
+from trade_helper_team.assistant_worker import Work, record_progress, save_result
 from trade_helper_team.codex_rpc import RunResult
 from trade_helper_team.database import database
 
 job_id = UUID(sys.argv[1])
-if sys.argv[2] == "running":
+if sys.argv[2] in ("running", "mail"):
     with database().begin() as connection:
         connection.execute(text("UPDATE assistant_jobs SET status='running' WHERE id=:id"), {"id": job_id})
-    record_lead_progress(job_id, LeadProgressEvent(
-        kind="search_completed", at=datetime.now(UTC), detail="Japan fabric importers"
-    ))
+        heartbeat(connection, "assistant")
+    def step(kind, detail=None):
+        record_progress(job_id, ProgressEvent(kind=kind, at=datetime.now(UTC), detail=detail))
+    if sys.argv[2] == "mail":
+        step("preparing")
+        step("attachments_ready", "3")
+        step("connecting")
+        step("started")
+        record_progress(job_id, ProgressEvent(kind="writing",at=datetime.now(UTC)), 62,
+                        DraftPreview(subject="Product samples",body="Hello from the live preview"))
+    else:
+        step("connecting")
+        step("started")
+        step("search_started")
+        step("search_completed", "Japan fabric importers")
+        step("page_completed", "textile.example")
+elif sys.argv[2] in ("quiet", "stale"):
+    with database().begin() as connection:
+        if sys.argv[2] == "stale":
+            connection.execute(text("UPDATE worker_health SET last_seen=now()-interval '3 minutes' WHERE name='assistant'"))
+        connection.execute(text("UPDATE assistant_jobs SET activity=activity || jsonb_build_object('ai_at',now()-interval '45 seconds') WHERE id=:id"), {"id":job_id})
 else:
     with database().connect() as connection:
         work = Work.model_validate(connection.execute(

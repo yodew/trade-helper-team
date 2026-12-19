@@ -15,8 +15,9 @@ from pydantic import (
 
 Kind = Literal["mail", "leads", "connection_check"]
 JobStatus = Literal["queued", "running", "succeeded", "failed", "cancelled"]
-LeadProgressKind = Literal[
-    "connecting", "started", "search_started", "search_completed", "validating"
+ProgressKind = Literal[
+    "preparing", "attachments_ready", "connecting", "started", "search_started", "search_completed",
+    "page_started", "page_completed", "processing", "writing", "validating",
 ]
 Short = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=220)
@@ -113,20 +114,36 @@ class Job(BaseModel):
     attachment_note: str | None = None
 
 
-class LeadProgressEvent(BaseModel):
-    """One user-visible event recorded during a lead task."""
+class ProgressEvent(BaseModel):
+    """One user-visible event recorded during a task."""
 
     model_config = ConfigDict(frozen=True)
 
-    kind: LeadProgressKind
+    kind: ProgressKind
     at: datetime
     detail: str | None = None
 
 
-class LeadProgress(Job):
-    """Current lead task state and recent execution events."""
+class DraftPreview(BaseModel):
+    subject: str = Field(default="", max_length=255)
+    body: str = Field(default="", max_length=50000)
 
-    events: tuple[LeadProgressEvent, ...]
+
+class JobProgress(Job):
+    """A single replaceable snapshot. Only the owner can read it."""
+
+    server_at: datetime
+    worker_at: datetime | None = None
+    queued_at: datetime | None = None
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    ai_at: datetime | None = None
+    searches: int = 0
+    sites: int = 0
+    output_chars: int = 0
+    omitted: int = 0
+    events: tuple[ProgressEvent, ...] = ()
+    preview: DraftPreview | None = None
 
 
 class LeadJob(Job):

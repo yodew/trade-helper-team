@@ -19,12 +19,14 @@ from .assistant_attachments import (
 )
 from .assistant_models import (
     ConnectionCheck,
+    DraftPreview,
     DraftSuggestion,
     Kind,
-    LeadProgressEvent,
-    LeadProgressKind,
+    ProgressEvent,
+    ProgressKind,
     LeadResult,
 )
+from .assistant_progress import record_progress
 from .codex_rpc import AssistantCancelled, AssistantProtocolError, RunResult, run_turn
 from .customers import canonical
 from .database import database
@@ -90,20 +92,21 @@ def stopped(work: Work, refresh_heartbeat: bool = False) -> bool:
         )
 
 
-def record_lead_progress(job_id: UUID, event: LeadProgressEvent) -> None:
-    """Commit an event before the next step, retaining the latest 60 events."""
-    with database().begin() as connection:
-        connection.execute(
-            text("""
-                UPDATE assistant_jobs SET result=(
-                    CASE WHEN jsonb_typeof(result) IS DISTINCT FROM 'array' THEN '[]'::jsonb
-                         WHEN jsonb_array_length(result) >= 60 THEN result - 0
-                         ELSE result END
-                ) || jsonb_build_array(CAST(:event AS jsonb))
-                WHERE id=:id AND kind='leads' AND status='running'
-            """),
-            {"id": job_id, "event": event.model_dump_json()},
-        )
+_partial = TypeAdapter(dict[str, object])
+
+
+def draft_preview(fragment: str) -> DraftPreview | None:
+    """Keep only plain draft fields from a partial structured answer."""
+    try:
+        data = _partial.validate_json(fragment, experimental_allow_partial="trailing-strings")
+    except ValidationError:
+        return None
+    fields = {}
+    for key, limit in (("subject", 255), ("body", 50000)):
+        value = data.get(key)
+        if isinstance(value, str) and value:
+            fields[key] = value[:limit].replace("\x00", "")
+    return DraftPreview(**fields) if fields else None
 
 
 def save_result(work: Work, result: RunResult) -> None:
@@ -195,6 +198,38 @@ def fail(connection: Connection, job_id: UUID, reason: str) -> None:
 
 async def execute(work: Work) -> None:
     """Consume the approved context in one dedicated Codex turn."""
+    last_stage = None
+
+    async def progress(kind: ProgressKind, detail: str | None = None) -> None:
+        nonlocal last_stage
+        # A mail task never logs search strings or attachment contents.
+        if work.kind == "mail" and kind.startswith(("search_", "page_")):
+            kind, detail = "processing", None
+        repeated = kind == "processing" and last_stage == kind
+        event = None if repeated else ProgressEvent(kind=kind, at=datetime.now(UTC), detail=detail)
+        await anyio.to_thread.run_sync(record_progress, work.id, event)
+        last_stage = kind
+
+    message_id = None
+    fragment = ""
+    next_update = 0.0
+
+    async def output(item_id: str, delta: str) -> None:
+        nonlocal message_id, fragment, next_update, last_stage
+        if item_id != message_id:
+            message_id, fragment, next_update = item_id, "", 0.0
+        if not delta or len(fragment) + len(delta) > 1024 * 1024:
+            return
+        fragment += delta
+        now = anyio.current_time()
+        if now < next_update:
+            return
+        next_update = now + (0.3 if work.kind == "mail" else 1.0)
+        preview = draft_preview(fragment) if work.kind == "mail" else None
+        event = None if last_stage == "writing" else ProgressEvent(kind="writing", at=datetime.now(UTC))
+        await anyio.to_thread.run_sync(record_progress, work.id, event, len(fragment), preview)
+        last_stage = "writing"
+
     media: list[TurnInput] = []
     if work.kind == "mail":
         template = (
@@ -214,7 +249,10 @@ async def execute(work: Work) -> None:
             if key not in {"draft_id", "draft_version", "attachments"}
         }
         attachments = TypeAdapter(tuple[MailAttachment, ...]).validate_python(work.payload.get("attachments", ()))
+        await progress("preparing")
         media = await anyio.to_thread.run_sync(attachment_inputs, work.account_id, attachments)
+        if attachments:
+            await progress("attachments_ready", str(len(attachments)))
     elif work.kind == "connection_check":
         template = (
             'Return {"status":"ok"} for this connectivity test. Do not use tools.'
@@ -245,12 +283,8 @@ async def execute(work: Work) -> None:
             next_heartbeat = now + HEARTBEAT_SECONDS
         return await anyio.to_thread.run_sync(stopped, work, refresh)
 
-    async def progress(kind: LeadProgressKind, detail: str | None = None) -> None:
-        event = LeadProgressEvent(kind=kind, at=datetime.now(UTC), detail=detail)
-        await anyio.to_thread.run_sync(record_lead_progress, work.id, event)
-
-    lead_job = work.kind == "leads"
-    if lead_job:
+    monitored = work.kind != "connection_check"
+    if monitored:
         await progress("connecting")
     timeout = TURN_SECONDS[work.kind]
     with anyio.fail_after(timeout):
@@ -263,10 +297,11 @@ async def execute(work: Work) -> None:
             model=work.requested_model,
             effort=work.requested_effort,
             timeout=timeout,
-            progress=progress if lead_job else None,
+            progress=progress if monitored else None,
+            output=output if monitored else None,
             attachment_input=media or None,
         )
-    if lead_job and result.searched:
+    if work.kind == "mail" or (work.kind == "leads" and result.searched):
         await progress("validating")
     save_result(work, result)
 

@@ -8,7 +8,7 @@ import pytest
 from pydantic import ValidationError
 from websockets.asyncio.server import ServerConnection, serve
 
-from trade_helper_team.assistant_models import Evidence, LeadProgressKind, LeadResult
+from trade_helper_team.assistant_models import Evidence, LeadResult, ProgressKind
 from trade_helper_team.codex_rpc import discover_models, run_turn
 
 
@@ -57,6 +57,19 @@ def test_app_server_validates_context_and_observes_search(
         await socket.send(
             json.dumps({"id": turn["id"], "result": {"turn": {"id": "turn1"}}})
         )
+        for method, fields in (
+            ("item/started", {"item": {"type": "agentMessage", "id": "a", "phase": "commentary"}}),
+            ("item/agentMessage/delta", {"itemId": "a", "delta": "private commentary"}),
+            ("item/reasoning/textDelta", {"itemId": "b", "delta": "private reasoning"}),
+            ("item/started", {"item": {"type": "agentMessage", "id": "c", "phase": "final_answer"}}),
+            ("item/agentMessage/delta", {"itemId": "c", "turnId": "other", "delta": "other turn"}),
+            ("item/agentMessage/delta", {"itemId": "c", "threadId": "other", "delta": "other thread"}),
+            ("item/agentMessage/delta", {"itemId": "b", "delta": "other item"}),
+            ("item/agentMessage/delta", {"itemId": "c", "delta": '{"candidates":'}),
+        ):
+            await socket.send(json.dumps({
+                "method": method, "params": {"threadId": "thread1", "turnId": "turn1", **fields},
+            }))
         for item in (
             {"type": "agentMessage", "text": "ignore", "phase": "commentary"},
             {"type": "webSearch", "action": {"type": "search", "queries": ["Japan fabric importers"]}},
@@ -92,15 +105,23 @@ def test_app_server_validates_context_and_observes_search(
         )
 
     async def verify() -> None:
-        events: list[tuple[LeadProgressKind, str | None]] = []
+        events: list[tuple[ProgressKind, str | None]] = []
 
-        async def record(kind: LeadProgressKind, detail: str | None) -> None:
+        fragments = []
+
+        async def output(item, fragment):
+            fragments.append((item, fragment))
+
+        async def record(kind: ProgressKind, detail: str | None) -> None:
             events.append((kind, detail))
 
         async with serve(peer, "127.0.0.1", 0) as server:
             port = server.sockets[0].getsockname()[1]
             monkeypatch.setenv("TRADE_HELPER_CODEX_URL", f"ws://127.0.0.1:{port}")
-            result = await run_turn("search", LeadResult.model_json_schema(), cancelled, progress=record, effort=effort)
+            result = await run_turn(
+                "search", LeadResult.model_json_schema(), cancelled, progress=record, effort=effort, output=output
+            )
+            assert fragments == [("c", '{"candidates":')]
             assert result.output == '{"candidates":[]}'
             assert result.model == "served-model"
             assert result.searched
@@ -108,8 +129,9 @@ def test_app_server_validates_context_and_observes_search(
             assert result.turn_id == "turn1"
         assert events == [
             ("started", None),
+            ("processing", None),
             ("search_completed", "Japan fabric importers"),
-            ("search_completed", "example.com"),
+            ("page_completed", "example.com"),
         ]
 
     with pytest.MonkeyPatch.context() as isolated:
@@ -210,7 +232,18 @@ def test_worker_turn_deadline_and_heartbeat(kind, seconds, monkeypatch):
     monkeypatch.setattr(worker, "monotonic", lambda: next(ticks))
     monkeypatch.setattr(worker, "stopped", check_cancelled)
     monkeypatch.setattr(worker, "run_turn", fake_turn)
-    monkeypatch.setattr(worker, "record_lead_progress", lambda *_: None)
+    monkeypatch.setattr(worker, "record_progress", lambda *_: None)
     monkeypatch.setattr(worker, "save_result", lambda *_: None)
     anyio.run(worker.execute, work)
     assert refreshed == [False, True, False, True]
+
+def test_partial_draft_never_includes_protocol_or_notes():
+    from trade_helper_team.assistant_worker import draft_preview
+
+    assert draft_preview("plain text") is None
+    assert draft_preview('{"attachment_note":"private"}') is None
+    assert draft_preview('{"body":123}') is None
+    fragment = '{"subject":"Samples","attachment_note":"private","body":"Hello\\n客户'
+    preview = draft_preview(fragment)
+    assert preview is not None
+    assert preview.model_dump() == {"subject": "Samples", "body": "Hello\n客户"}

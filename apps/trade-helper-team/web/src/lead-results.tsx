@@ -53,9 +53,15 @@ export function LeadResults({ id }: { readonly id: string }) {
     ),
     onMutate: () => setReviewErrorId(undefined),
     onError: (_, candidateId) => setReviewErrorId(candidateId),
-    onSuccess: async () => {
+    onSuccess: async (reviewed) => {
+      // A pre-review page request may still be in flight after paging back.
+      const pages = { queryKey: ['lead-candidates', id] };
+      await cache.cancelQueries(pages);
+      cache.setQueriesData<z.infer<typeof candidatePage>>(pages, current => current && ({
+        ...current, items: current.items.map(item => item.id === reviewed.id ? reviewed : item),
+      }));
       await Promise.all([
-        cache.invalidateQueries({ queryKey: ['lead-candidates', id] }),
+        cache.invalidateQueries(pages),
         cache.invalidateQueries({ queryKey: ['customers'] }),
       ]);
     },
