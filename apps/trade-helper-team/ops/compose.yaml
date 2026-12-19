@@ -48,7 +48,7 @@ services:
       timeout: 3s
       retries: 20
   migrate:
-    image: trade-helper-team:${TRADE_HELPER_RELEASE:-0.1.0}
+    image: trade-helper-team:${TRADE_HELPER_RELEASE:?Set the team release}
     build:
       context: ..
       dockerfile: ops/Dockerfile
@@ -65,7 +65,7 @@ services:
       db:
         condition: service_healthy
   web:
-    image: trade-helper-team:${TRADE_HELPER_RELEASE:-0.1.0}
+    image: trade-helper-team:${TRADE_HELPER_RELEASE:?Set the team release}
     restart: unless-stopped
     user: "${TRADE_HELPER_UID}:${TRADE_HELPER_GID}"
     environment:
@@ -97,7 +97,7 @@ services:
       migrate:
         condition: service_completed_successfully
   worker:
-    image: trade-helper-team:${TRADE_HELPER_RELEASE:-0.1.0}
+    image: trade-helper-team:${TRADE_HELPER_RELEASE:?Set the team release}
     restart: unless-stopped
     user: "${TRADE_HELPER_UID}:${TRADE_HELPER_GID}"
     command: ["python", "-m", "trade_helper_team.supervisor"]
@@ -119,7 +119,7 @@ services:
         condition: service_completed_successfully
 
   backup:
-    image: trade-helper-team:${TRADE_HELPER_RELEASE:-0.1.0}
+    image: trade-helper-team:${TRADE_HELPER_RELEASE:?Set the team release}
     restart: unless-stopped
     user: "${TRADE_HELPER_UID}:${TRADE_HELPER_GID}"
     command: ["python", "-m", "trade_helper_team.daily_backup", "--watch"]
@@ -146,7 +146,7 @@ services:
         condition: service_completed_successfully
 
   maintenance:
-    image: trade-helper-team:${TRADE_HELPER_RELEASE:-0.1.0}
+    image: trade-helper-team:${TRADE_HELPER_RELEASE:?Set the team release}
     profiles: ["maintenance"]
     user: "${TRADE_HELPER_UID}:${TRADE_HELPER_GID}"
     command: ["python", "-m", "trade_helper_team.backup"]

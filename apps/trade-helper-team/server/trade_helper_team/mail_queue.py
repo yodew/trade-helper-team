@@ -78,7 +78,7 @@ def attachments_for(
     account_id: UUID,
     resources: tuple[UUID, ...],
 ) -> list[AttachmentSnapshot]:
-    """Snapshot authorized resource versions and enforce the batch size limit."""
+    """Snapshot authorized resource versions in selection order."""
     selected = []
     for resource_id in dict.fromkeys(resources):
         row = (
@@ -95,8 +95,6 @@ def attachments_for(
         if row is None:
             raise HTTPException(404, "Attachment not found")
         selected.append(AttachmentSnapshot.model_validate(row))
-    if sum(item.size_bytes for item in selected) > 15 * 1024 * 1024:
-        raise HTTPException(413, "Selected attachments exceed 15 MiB")
     return selected
 
 

@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import WebSocketException
 
+from . import __version__
 from .assistant_models import ProgressKind
 
 MAX_FRAME: Final = 1024 * 1024
@@ -181,7 +182,7 @@ async def session() -> AsyncIterator[ClientConnection]:
                         "clientInfo": {
                             "name": "trade-helper-team",
                             "title": "Trade Helper Team",
-                            "version": "0.1.0",
+                            "version": __version__,
                         },
                     },
                 },

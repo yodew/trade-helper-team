@@ -14,6 +14,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import SQLAlchemyError
 
+from . import __version__
 from .accounts import CsrfHeader, SessionCookie, audit, current_account, require_admin
 from .capacity import DailyCapacity, Volume, volume
 from .codex_rpc import configured_endpoint
@@ -119,6 +120,7 @@ class SystemStatus(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
+    version: str = __version__
     external_login_url: str | None
     lan: LanStatus | None
     volume_total: int

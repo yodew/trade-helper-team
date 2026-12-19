@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Alert, AutoComplete, Button, Checkbox, Form, Input, Modal, Popconfirm, Segmented, Space, Spin, Table } from 'antd';
 import { useMutation } from '@tanstack/react-query';
 import { api, errorText } from './api';
+import { ResourceFileInput, UploadProgress, useResourceUpload } from './resource-upload';
 import type { Resource, Visibility } from './api';
 import { categoryChoices, categoryName, fileSize, ResourcePager, useRefreshResources, useResourceCategories, useResourcePage } from './resource-catalog';
 
@@ -17,7 +18,10 @@ export function ResourceLibrary({ visibility, editable }: { readonly visibility:
   const [moving, setMoving] = useState(false);
   const [targetCategory, setTargetCategory] = useState('');
   const [editor, setEditor] = useState<Editor | null>(null);
-  const [file, setFile] = useState<File | null>(null);
+  const [uploaded, setUploaded] = useState(0);
+  const [files, setFiles] = useState<File[]>([]);
+  const upload = useResourceUpload(visibility);
+  const multiple = files.length > 1;
   const [form] = Form.useForm<Fields>();
   const title = visibility === 'public' ? '公共资源' : '个人资源';
   const resources = useResourcePage(visibility, category, search, page);
@@ -26,18 +30,29 @@ export function ResourceLibrary({ visibility, editable }: { readonly visibility:
   const options = (categories.data ?? []).filter(({ name }) => name).map(({ name }) => ({ value: name }));
   const rows = resources.data?.items ?? [];
   const empty = search ? '没有符合条件的资源' : category === null ? '暂无资源' : '此分类暂无资源';
+  function closeEditor() {
+    setEditor(null);
+    setFiles([]);
+    upload.reset();
+  }
   const save = useMutation({
-    mutationFn: async ({ fields, selected, upload }: { readonly fields: Fields; readonly selected: Editor; readonly upload: File | null }) => {
-      if (selected.mode === 'edit') return api.patch(`/api/v1/resources/${selected.resource.id}`, { json: fields });
-      if (!upload) return;
-      const params = new URLSearchParams({ visibility, name: fields.name, category: fields.category ?? '' });
-      if (selected.mode === 'replace') params.set('replaces', selected.resource.id);
-      const encoded = btoa(String.fromCharCode(...new TextEncoder().encode(fields.description ?? '')));
-      return api.post('/api/v1/resources', {
-        searchParams: params, body: upload, headers: { 'X-Resource-Description': encoded },
-      });
+    mutationFn: async (fields: Fields) => {
+      if (!editor) return;
+      if (editor.mode === 'edit') {
+        await api.patch(`/api/v1/resources/${editor.resource.id}`, { json: fields });
+        await refresh();
+      } else {
+        const result = await upload.run(upload.failed.length ? upload.failed : files, {
+          ...(!multiple && { name: fields.name }), category: fields.category ?? '', description: fields.description ?? '',
+          ...(editor.mode === 'replace' && { replaces: editor.resource.id }),
+        });
+        if (!result || result.failed.length) return;
+        if (editor.mode === 'new') setUploaded(files.length);
+      }
+      setPage(0);
+      setSelection([]);
+      closeEditor();
     },
-    onSuccess: async () => { setEditor(null); setPage(0); setSelection([]); await refresh(); },
   });
   const archive = useMutation({
     mutationFn: (resource: Resource) => api.delete(`/api/v1/resources/${resource.id}`),
@@ -55,7 +70,9 @@ export function ResourceLibrary({ visibility, editable }: { readonly visibility:
   });
   function open(next: Editor) {
     save.reset();
-    setFile(null);
+    setUploaded(0);
+    setFiles([]);
+    upload.reset();
     form.resetFields();
     form.setFieldsValue(next.mode === 'new' ? { category: category ?? '' }
       : { name: next.resource.name, category: next.resource.category, description: next.resource.description });
@@ -95,6 +112,8 @@ export function ResourceLibrary({ visibility, editable }: { readonly visibility:
             move.reset(); setTargetCategory(''); setMoving(true);
           }}>批量改分类{selection.length ? `（${selection.length}）` : ''}</Button>}
         </div>
+        {!!uploaded && <Alert type="success" showIcon closable onClose={() => setUploaded(0)}
+          message={`已上传 ${uploaded} 个资源，可按文件名或分类查找。`} />}
         {selection.length > 100 && <Alert type="warning" message="每次最多选择 100 个资源。" />}
         {resources.isError && <Alert type="error" showIcon message={errorText(resources.error)} action={<Button onClick={() => void resources.refetch()}>重试</Button>} />}
         {archive.isError && <Alert type="error" showIcon message={errorText(archive.error)} />}
@@ -129,23 +148,29 @@ export function ResourceLibrary({ visibility, editable }: { readonly visibility:
       </section>
     </div>
     <Modal title={editor?.mode === 'edit' ? '编辑资源' : editor?.mode === 'replace' ? '替换资源' : '上传资源'}
-      open={!!editor} onCancel={() => setEditor(null)} onOk={() => form.submit()} okText="保存"
-      okButtonProps={{ disabled: editor?.mode !== 'edit' && !file }} confirmLoading={save.isPending} forceRender
-      mask={{ closable: false }}>
+      open={!!editor} onCancel={() => { if (!save.isPending) closeEditor(); }} onOk={() => form.submit()}
+      okText={upload.failed.length ? '仅重试失败项' : '保存'} cancelText={upload.failed.length ? '关闭' : '取消'}
+      okButtonProps={{ disabled: editor?.mode !== 'edit' && !files.length }} confirmLoading={save.isPending}
+      cancelButtonProps={{ disabled: save.isPending }} closable={!save.isPending} forceRender mask={{ closable: false }}>
       {save.isError && <Alert type="error" message={errorText(save.error)} />}
-      <Form form={form} layout="vertical" onFinish={(fields: Fields) => {
-        if (editor && (editor.mode === 'edit' || file)) save.mutate({ fields, selected: editor, upload: file });
+      <Form form={form} layout="vertical" disabled={save.isPending} onFinish={(fields: Fields) => {
+        if (!save.isPending) save.mutate(fields);
       }}>
         {editor && editor.mode !== 'edit' && <div className="file-field">
-          <label htmlFor="resource-file">文件</label>
-          <input id="resource-file" type="file" accept="image/png,image/jpeg,application/pdf" onChange={(event) => {
-            const selected = event.currentTarget.files?.item(0) ?? null;
-            setFile(selected);
-            if (selected && editor.mode === 'new') form.setFieldValue('name', selected.name);
-          }} />
-          <small>PNG、JPEG 或 PDF，最大 20 MiB</small>
+          <ResourceFileInput id="resource-file" label="文件" multiple={editor.mode === 'new'}
+            disabled={save.isPending} select={selected => {
+              upload.reset();
+              setFiles(selected);
+              if (editor.mode === 'new') form.setFieldValue('name', selected.length === 1 ? selected[0]?.name : '');
+            }} />
+          <small>{editor.mode === 'new' && '可多选 · '}PNG、JPEG 或 PDF，每个最大 20 MiB</small>
+          {multiple && <small>共 {files.length} 个文件，保留各自文件名，统一使用下方分类和描述。</small>}
+          {!upload.progress.total && !!files.length && <ul className="upload-files">
+            {files.map((file, index) => <li key={index}>{file.name} · {fileSize(file.size)}</li>)}
+          </ul>}
+          <UploadProgress progress={upload.progress} />
         </div>}
-        <Form.Item label="文件名" name="name" rules={[{ required: true, whitespace: true, max: 200, pattern: /^[^/\\]+$/ }]}><Input /></Form.Item>
+        {!multiple && <Form.Item label="文件名" name="name" rules={[{ required: true, whitespace: true, max: 200, pattern: /^[^/\\]+$/ }]}><Input /></Form.Item>}
         <Form.Item label="分类" name="category" rules={[{ max: 80 }]}>
           <AutoComplete options={options} allowClear placeholder="选择已有分类或输入新分类"><Input maxLength={80} /></AutoComplete>
         </Form.Item>

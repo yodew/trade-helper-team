@@ -134,25 +134,42 @@ with database().connect() as connection:
     """)).scalar_one())
 '
 
-bind_database() {
-  local identity="$1" key_digest fingerprint file
+verify_database() {
+  local identity="$1" key_digest file
   [[ "$identity" =~ ^[0-9]+:[0-9]+$ ]] || die '无法核对原数据库身份。'
   if command -v sha256sum >/dev/null; then
     key_digest="$(sha256sum <"$data_dir/keys/mail.key")"
   else
     key_digest="$(shasum -a 256 <"$data_dir/keys/mail.key")"
   fi
-  fingerprint="$identity ${key_digest%% *}"
+  database_fingerprint="$identity ${key_digest%% *}"
   for file in "$data_dir/database-identity" "$registry_dir/database-identity"; do
     if [[ -e "$file" ]]; then
-      [[ "$(cat "$file")" == "$fingerprint" ]] ||
+      [[ "$(cat "$file")" == "$database_fingerprint" ]] ||
         die '数据库身份或邮件密钥与原实例不符，请核对数据卷并恢复原配置。'
     fi
   done
+}
+
+bind_database() {
+  local database_fingerprint file
+  verify_database "$1"
   for file in "$data_dir/database-identity" "$registry_dir/database-identity"; do
     if [[ ! -e "$file" ]]; then
-      printf '%s\n' "$fingerprint" >"$file.new"
+      printf '%s\n' "$database_fingerprint" >"$file.new"
       mv "$file.new" "$file"
     fi
   done
+}
+
+# Compare the semantic version, never the build digest. Older custom labels have no ordering.
+check_upgrade_version() {
+  python3 - "$1" "$2" <<'PY'
+import re
+import sys
+previous, target = (value.split("-", 1)[0] for value in sys.argv[1:])
+if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", previous):
+    if tuple(map(int, previous.split("."))) > tuple(map(int, target.split("."))):
+        sys.exit("拒绝在原数据目录降级。请在独立目标恢复对应版本的快照。")
+PY
 }

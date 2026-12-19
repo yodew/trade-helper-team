@@ -2,14 +2,14 @@ import { useState } from 'react';
 import { Alert, Button, Form, Input, Modal, Select, Space, Table, Tabs, Tag } from 'antd';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { z } from 'zod';
-import { api, errorText, resourceSchema, status as httpStatus } from './api';
+import { api, errorText, status as httpStatus } from './api';
 import { useLocation, useSearchParams } from 'react-router-dom';
 import { MailboxControls } from './mailbox-controls';
 import { TaggedRecipients } from './tagged-recipients';
 import { Inbox } from './inbox';
 import type { Reply } from './inbox';
 import { JobConsole, jobSchema, onQueue, useJobProgress } from './job-console';
-import { useRefreshResources } from './resource-catalog';
+import { ResourceFileInput, UploadProgress, useResourceUpload } from './resource-upload';
 import { AttachmentPreviewButton } from './attachment-preview';
 import { ATTACHMENT_LIMIT, ResourceAttachments, SelectedFiles, useSelectedResources } from './resource-attachments';
 
@@ -158,19 +158,27 @@ function Composer({ opened, reply, recipient }: { readonly opened: Draft | null;
       searchParams: { search, limit: 50 },
     }).json()),
   });
-  const refreshResources = useRefreshResources('private');
   const attachmentIds = Form.useWatch('attachments', form) ?? [];
   const assistantFiles = useSelectedResources(assistantOpen ? attachmentIds : []);
-  const upload = useMutation({
-    mutationFn: async (file: File) => resourceSchema.parse(await api.post('/api/v1/resources', {
-      searchParams: { visibility: 'private', name: file.name }, body: file,
-    }).json()),
-    onSuccess: async (resource) => {
+  const upload = useResourceUpload('private');
+  const [rejectedCount, setRejectedCount] = useState(0);
+  const remaining = ATTACHMENT_LIMIT - attachmentIds.length;
+  const incomplete = upload.busy || !!upload.failed.length;
+  async function addAttachments(files: File[]) {
+    if (!files.length) return;
+    const available = ATTACHMENT_LIMIT - (form.getFieldsValue().attachments?.length ?? 0);
+    if (files.length > available) {
+      upload.reset();
+      setRejectedCount(files.length);
+      return;
+    }
+    setRejectedCount(0);
+    const result = await upload.run(files);
+    if (result?.saved.length) {
       const current = form.getFieldsValue().attachments ?? [];
-      if (current.length < ATTACHMENT_LIMIT) form.setFieldValue('attachments', [...current, resource.id]);
-      await refreshResources();
-    },
-  });
+      form.setFieldValue('attachments', [...current, ...result.saved.map(file => file.id)]);
+    }
+  }
   const save = useMutation({
     mutationFn: async ({ fields, preview }: { readonly fields: ComposeFields; readonly preview: boolean }) => {
       const content: Composition = {
@@ -204,7 +212,7 @@ function Composer({ opened, reply, recipient }: { readonly opened: Draft | null;
         json: { draft_id: saved.id, purpose, instructions },
       }).json());
     },
-    onSuccess: (job) => setAssistantJob(job.id),
+    onSuccess: (job) => { upload.reset(); setAssistantJob(job.id); },
   });
   const job = useJobProgress(assistantOpen ? assistantJob : null);
   const generating = !!assistantJob && (!job.data || onQueue(job.data));
@@ -226,6 +234,18 @@ function Composer({ opened, reply, recipient }: { readonly opened: Draft | null;
   function submit(preview: boolean) {
     void form.validateFields().then((fields) => save.mutate({ fields, preview }), () => undefined);
   }
+  const localUpload = <div className="file-field">
+    <ResourceFileInput id="mail-local-file" label="本地上传附件" multiple select={addAttachments}
+      disabled={incomplete || remaining <= 0 || save.isPending || assistant.isPending} />
+    <small>可多选 PNG、JPEG 或 PDF，每个最大 20 MiB。每封最多 {ATTACHMENT_LIMIT} 个，还可添加 {remaining} 个，上传后保存到个人资源。</small>
+    {!!rejectedCount && <Alert type="warning" closable onClose={() => setRejectedCount(0)}
+      message={`本次选择了 ${rejectedCount} 个文件，还可添加 ${remaining} 个。本次未上传，请重新选择。`} />}
+    <UploadProgress progress={upload.progress} />
+    {!upload.busy && !!upload.failed.length && <Space wrap>
+      <Button onClick={() => void addAttachments(upload.failed)}>仅重试失败项</Button>
+      <Button onClick={upload.reset}>忽略失败项</Button>
+    </Space>}
+  </div>;
   const initialContent = opened?.content;
   const time = initialContent?.scheduled_at ? new Date(initialContent.scheduled_at) : null;
   const options = (customers.data ?? []).flatMap((customer) => customer.contacts.filter((item) => item.email).map((item) => ({
@@ -238,8 +258,8 @@ function Composer({ opened, reply, recipient }: { readonly opened: Draft | null;
     if (!options.some((item) => item.value === value)) options.push({ value, label: recipient.email });
   }
   return <section className="mail-panel">
-    {(customers.isError || save.isError || upload.isError) && <Alert type="error"
-      message={errorText(save.error ?? upload.error ?? customers.error)} />}
+    {(customers.isError || save.isError) && <Alert type="error"
+      message={errorText(save.error ?? customers.error)} />}
     {save.isSuccess && !save.data.batch && <Alert type="success" message="草稿已保存" />}
     {!assistantOpen && job.data?.attachment_note && <Alert showIcon type="warning" message={job.data.attachment_note} />}
     <Form form={form} layout="vertical" initialValues={{
@@ -261,32 +281,24 @@ function Composer({ opened, reply, recipient }: { readonly opened: Draft | null;
         extra="可用 {{company}} 和 {{contact}} 在逐封预览时填入公司与联系人名称。">
         <Input.TextArea rows={7} />
       </Form.Item>
-      <Form.Item label="附件" name="attachments"><ResourceAttachments disabled={upload.isPending} /></Form.Item>
-      <div className="file-field"><label htmlFor="mail-local-file">本地上传附件</label>
-        <input id="mail-local-file" type="file" accept="image/png,image/jpeg,application/pdf"
-          disabled={upload.isPending || attachmentIds.length >= ATTACHMENT_LIMIT}
-          onChange={(event) => {
-            const file = event.currentTarget.files?.item(0);
-            if (file && (form.getFieldsValue().attachments?.length ?? 0) < ATTACHMENT_LIMIT) upload.mutate(file);
-            event.currentTarget.value = '';
-          }} />
-      </div>
+      <Form.Item label="附件" name="attachments">
+        <ResourceAttachments disabled={incomplete || save.isPending} />
+      </Form.Item>
+      {!assistantOpen && localUpload}
       <Form.Item label="预约发送时间" name="scheduled" extra="按本机时区选择。留空表示确认后立即入队。"><Input type="datetime-local" /></Form.Item>
-      <Space wrap><Button type="primary" loading={save.isPending} onClick={() => submit(true)}>逐封预览</Button>
-        <Button disabled={save.isPending} onClick={() => submit(false)}>保存草稿</Button>
-        <Button onClick={() => { setAssistantOpen(true); if (!assistantJob) assistant.reset(); }}>AI 助手</Button></Space>
+      <Space wrap><Button type="primary" disabled={incomplete} loading={save.isPending} onClick={() => submit(true)}>逐封预览</Button>
+        <Button disabled={incomplete || save.isPending} onClick={() => submit(false)}>保存草稿</Button>
+        <Button disabled={incomplete || save.isPending} onClick={() => { setAssistantOpen(true); if (!assistantJob) assistant.reset(); }}>AI 助手</Button></Space>
     </Form>
     <Modal width={660} title="AI 邮件草稿" open={assistantOpen} onCancel={() => setAssistantOpen(false)} footer={
       job.data?.status === 'succeeded'
         ? <Button type="primary" loading={loadGenerated.isPending} onClick={() => loadGenerated.mutate()}>读取生成草稿</Button>
         : generating
           ? <Button disabled={!job.data} loading={cancelAssistant.isPending} onClick={() => cancelAssistant.mutate()}>取消任务</Button>
-          : <Button type="primary" loading={assistant.isPending} onClick={() => assistant.mutate()}>运行助手</Button>
+          : <Button type="primary" disabled={incomplete} loading={assistant.isPending} onClick={() => assistant.mutate()}>运行助手</Button>
     }>
       {(assistant.isError || job.isError || loadGenerated.isError || cancelAssistant.isError) &&
-        <Alert type="error" message={httpStatus(assistant.error, 413) && attachmentIds.length
-          ? '附件原件合计超过 15 MiB，请减少附件后重试。'
-          : errorText(assistant.error ?? job.error ?? loadGenerated.error ?? cancelAssistant.error)} />}
+        <Alert type="error" message={errorText(assistant.error ?? job.error ?? loadGenerated.error ?? cancelAssistant.error)} />}
       {job.data && <JobConsole key={job.data.id} job={job.data} mode={job.mode}
         received={job.dataUpdatedAt} offline={job.isError} />}
       {generating && <p className="muted-text">关闭窗口后继续生成，可在本页重新打开助手查看进度。</p>}
@@ -300,8 +312,10 @@ function Composer({ opened, reply, recipient }: { readonly opened: Draft | null;
       {!generating && job.data?.status !== 'succeeded' && <>
         {assistantOpen && attachmentIds.length > 0 && <>
           <p>助手将参考 {attachmentIds.length} 个已选附件的内容和资源库描述。</p>
-          <SelectedFiles ids={attachmentIds} metadata={assistantFiles} />
+          <SelectedFiles ids={attachmentIds} metadata={assistantFiles} disabled={incomplete || assistant.isPending}
+            remove={id => form.setFieldValue('attachments', attachmentIds.filter(item => item !== id))} />
         </>}
+        {assistantOpen && localUpload}
         <Select aria-label="写作用途" value={purpose} onChange={setPurpose} options={[
           { value: 'sample', label: '样品邮件' }, { value: 'outreach', label: '开发信' }, { value: 'follow_up', label: '跟进' },
           { value: 'reply', label: '回复' }, { value: 'rewrite', label: '改写' },

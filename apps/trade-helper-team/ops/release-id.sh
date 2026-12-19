@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 app_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-release="${1:-0.1.0}"
+release="$(cat "$app_dir/server/trade_helper_team/VERSION")"
+[[ "$release" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 2
 digest=(shasum -a 256)
 if command -v sha256sum >/dev/null; then digest=(sha256sum); fi
 [[ "$release" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$ ]] || exit 2

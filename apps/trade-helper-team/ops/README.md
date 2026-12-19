@@ -152,7 +152,6 @@ export TRADE_HELPER_CODEX_TOKEN_FILE="$codex_token"
 修改已有 macOS 实例的连接时，沿用已安装版本、原数据目录和服务范围，重新执行安装入口。未重新指定的 Codex 配置沿用原 worker 的配置。变更前在维护窗口确认在途邮件和研究任务已结束。
 
 ```bash
-export TRADE_HELPER_RELEASE="$(cat "$TRADE_HELPER_DATA_DIR/release-version")"
 ./install.sh
 ```
 
@@ -227,15 +226,16 @@ launchctl print "gui/$(id -u)/local.trade-helper-team.web"
 launchctl print "gui/$(id -u)/local.trade-helper-team.worker"
 ```
 
-**重装或升级已有实例都执行 `./install.sh`。** 清除终端中过期的网络变量。未显式指定时，安装器核对已登记的地址。原 IP 失效时自动选择唯一的办公网 IPv4，域名部署则重新解析域名。多网卡无法判断时指定实际办公网 `TRADE_HELPER_BIND_IP`。Ubuntu 的端口映射在创建容器时确定，换网后须从原发布包执行安装器，单独重启容器不会改变绑定。维护前检查原部署账号、服务范围、数据目录、主机名和 AI 连接，确认在途发送、研究和自动备份已结束。安装器核对原库时需要数据库在线。若已完全停服，先按原配置单独启动数据库。沿用原 `TRADE_HELPER_DATA_DIR`，未显式传入 `TRADE_HELPER_BACKUP_DIR` 时读取 `backup-directory`。旧版没有记录时，从原配置核对并显式传入现有备份路径。原外置盘未挂载或找不到原备份时停止排查，禁止改用新目录绕过检查。
+**升级走 [Agent 升级手册](UPGRADE-AGENT.md)。** 同版本重装或重新绑定网卡才直接使用原发布包的 `./install.sh`。 清除终端中过期的网络变量。未显式指定时，安装器核对已登记的地址。原 IP 失效时自动选择唯一的办公网 IPv4，域名部署则重新解析域名。多网卡无法判断时指定实际办公网 `TRADE_HELPER_BIND_IP`。Ubuntu 的端口映射在创建容器时确定，换网后须从原发布包执行安装器，单独重启容器不会改变绑定。维护前检查原部署账号、服务范围、数据目录、主机名和 AI 连接，确认在途发送、研究和自动备份已结束。安装器核对原库时需要数据库在线。若已完全停服，先按原配置单独启动数据库。沿用原 `TRADE_HELPER_DATA_DIR`，未显式传入 `TRADE_HELPER_BACKUP_DIR` 时读取 `backup-directory`。旧版没有记录时，从原配置核对并显式传入现有备份路径。原外置盘未挂载或找不到原备份时停止排查，禁止改用新目录绕过检查。
 
-升级时在新发布包中指定发布版本，例如以下命令。
+在已核对的正式标签发布包内执行预检，确认业务基准和维护窗口后再执行升级。
 
 ```bash
-TRADE_HELPER_RELEASE=0.1.1 ./install.sh
+bash ops/upgrade.sh --check
+bash ops/upgrade.sh --apply
 ```
 
-安装器将发布名称和应用文件的 SHA-256 摘要组成部署标识，保存在数据目录的 `release-version`。保持默认发布名称时，修改后端、前端或数据库迁移也会触发升级前备份。旧安装首次切换到带摘要的标识时同样执行备份。
+版本取自 `server/trade_helper_team/VERSION`。安装器将版本号与应用文件的 SHA-256 摘要前 32 位组成部署标识，保存在数据目录的 `release-version`。用 `bash ops/release-id.sh` 获取目标标识，无需传入版本变量。标识相同时升级入口只检查原实例。变更内容和升级要求见 [更新记录](../../../CHANGELOG.md)。
 
 版本变化时，安装器先核对原数据目录、数据库身份和原邮件密钥，再暂停投递、停止业务服务，在独立备份目录创建数据库及附件快照。校验内容、原库身份及密钥指纹通过后才执行迁移。已有实例缺数据、密钥或部署记录时应查明原因，保留现场。安装器就绪检查通过后，原处于运行状态的投递队列才恢复。升级后检查 HTTPS、三个后台进程、原账号登录、原有客户和附件。
 

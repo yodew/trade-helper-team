@@ -106,6 +106,21 @@ test('administrator and employee use the resource workspace with isolated access
   expect(await employee.evaluate(() => document.documentElement.scrollWidth)).toBe(1024);
   await employee.screenshot({ path: evidence.outputPath('resources-1024.png'), animations: 'disabled' });
 
+  const png = (name: string) => ({ name, mimeType: 'image/png', buffer: pixels });
+  await employee.getByRole('button', { name: '上传资源' }).click();
+  const libraryFiles = upload.getByLabel('文件', { exact: true });
+  await libraryFiles.setInputFiles([png('A.png'), { ...png('bad.png'), buffer: Buffer.from('invalid') }, png('B.png')]);
+  await expect(upload.getByLabel('文件名', { exact: true })).toHaveCount(0);
+  await upload.getByLabel('描述', { exact: true }).fill('批量样品');
+  await upload.getByRole('button', { name: '保存', exact: true }).click();
+  await expect(upload.getByText(/bad.png · 请选择 PNG/)).toBeVisible();
+  await expect(upload.getByText('本次已上传 2 / 3 个文件')).toBeVisible();
+  await upload.getByRole('button', { name: '关闭', exact: true }).last().click();
+  await expect(upload).toBeHidden();
+  await expect(employee.getByTitle('批量样品', { exact: true })).toHaveCount(2);
+  await expect(employee.getByRole('checkbox', { name: 'A.png' })).toBeVisible();
+  await expect(employee.getByRole('checkbox', { name: 'B.png' })).toBeVisible();
+
   await admin.getByRole('button', { name: '开通员工' }).click();
   await create.getByLabel('姓名').fill('接收员工');
   await create.getByLabel('登录名').fill('receiver');
@@ -173,8 +188,10 @@ test('administrator and employee use the resource workspace with isolated access
   };
   const [originalHeader, receiverHeader] = await Promise.all([headersFor(employee), headersFor(receiver)]);
   const catalogHeaders = await headersFor(admin);
+  // Together the two authorized originals exceed 15 MiB. Both AI submission and preview must accept them.
+  const largeSample = Buffer.concat([pixels, Buffer.alloc(8 * 1024 * 1024)]);
   const publicSample = await admin.request.post('/api/v1/resources?visibility=public&name=public.png&category=Catalog', {
-    data: pixels, headers: catalogHeaders,
+    data: largeSample, headers: catalogHeaders,
   });
   expect(publicSample.status()).toBe(201);
   for (let start = 0; start < 100; start += 10) {
@@ -185,7 +202,7 @@ test('administrator and employee use the resource workspace with isolated access
     for (const response of extraFiles) expect(response.status()).toBe(201);
   }
   const privateSample = await receiver.request.post('/api/v1/resources?visibility=private&name=private.png&category=Private', {
-    data: pixels, headers: receiverHeader,
+    data: largeSample, headers: receiverHeader,
   });
   expect(privateSample.status()).toBe(201);
   await employee.getByRole('button', { name: '导入', exact: true }).click();
@@ -411,10 +428,35 @@ record(mailbox,100,1,parse_message(item.as_bytes()))
   await expect(receiver.getByRole('button', { name: '移除 private.png' })).toBeVisible();
   await expect(picker).toBeHidden();
   await expect(thumb('private.png').locator('img')).toHaveJSProperty('naturalWidth',96);
-  await receiver.getByLabel('本地上传附件').setInputFiles({name:'local.png',mimeType:'image/png',buffer:pixels});
+  const attempts: string[] = [];
+  const uploadUrl = /\/api\/v1\/resources\?/;
+  await receiver.route(uploadUrl, async route => {
+    if (route.request().method() === 'POST') {
+      const name = new URL(route.request().url()).searchParams.get('name')!;
+      attempts.push(name);
+      if (name === 'retry.png' && attempts.length === 2) return route.fulfill({status:507});
+    }
+    return route.continue();
+  });
+  const localFiles = receiver.getByLabel('本地上传附件');
+  await localFiles.setInputFiles(Array.from({length:11}, (_,i) => png(i+'.png')));
+  await expect(receiver.getByText(/还可添加 10 个。本次未上传/)).toBeVisible();
+  await localFiles.setInputFiles([png('local.png'), png('retry.png'), png('next.png')]);
+  await expect(receiver.getByText(/retry.png · 数据卷空间不足/)).toBeVisible();
+  await expect(receiver.getByRole('button',{name:'逐封预览'})).toBeDisabled();
   await expect(thumb('local.png').locator('img')).toHaveJSProperty('naturalWidth',96);
+  await expect(thumb('next.png')).toBeVisible();
+  await receiver.getByRole('button',{name:'仅重试失败项'}).click();
+  await expect(thumb('retry.png')).toBeVisible();
+  expect(attempts).toEqual(['local.png','retry.png','next.png','retry.png']);
+  await receiver.unroute(uploadUrl);
+  for (const name of ['retry.png','next.png']) await receiver.getByRole('button',{name:'移除 '+name}).click();
   await receiver.getByRole('button',{name:'AI 助手',exact:true}).click();
   const ai = receiver.getByRole('dialog',{name:'AI 邮件草稿'});
+  await expect(ai.locator('.attachment-thumb img')).toHaveCount(3);
+  await ai.getByLabel('本地上传附件').setInputFiles([png('AI-1.png'), png('AI-2.png')]);
+  await expect(ai.locator('.attachment-thumb img')).toHaveCount(5);
+  for (const name of ['AI-1.png','AI-2.png']) await ai.getByRole('button',{name:'移除 '+name}).click();
   await expect(ai.locator('.attachment-thumb img')).toHaveCount(3);
   await expect(ai.locator('.attachment-thumb img').first()).toHaveJSProperty('naturalWidth',96);
   await expect(ai).not.toHaveClass(/ant-zoom-enter/);
@@ -478,6 +520,21 @@ record(mailbox,100,1,parse_message(item.as_bytes()))
   await receiver.getByRole('button', { name: '取消本批未发送邮件' }).click();
   await expect(receiver.getByText('已取消')).toBeVisible();
 
+  await admin.getByRole('link', {name:'公共资源',exact:true}).click();
+  await admin.getByRole('button', {name:'上传资源'}).click();
+  const publicUpload = admin.getByRole('dialog',{name:'上传资源'});
+  await publicUpload.getByLabel('文件',{exact:true}).setInputFiles([png('public-a.png'), png('public-b.png')]);
+  await publicUpload.getByRole('button',{name:'保存',exact:true}).click();
+  await expect(publicUpload).toBeHidden();
+  await expect(admin.getByText(/已上传 2 个资源/)).toBeVisible();
+  await admin.getByRole('navigation', {name:'资源分类'}).getByRole('button',{name:/未分类/}).click();
+  await expect(admin.getByRole('checkbox',{name:'public-a.png'})).toBeVisible();
+  await expect(admin.getByRole('checkbox',{name:'public-b.png'})).toBeVisible();
+  await admin.getByRole('button',{name:'替换',exact:true}).first().click();
+  const replace = admin.getByRole('dialog',{name:'替换资源'});
+  await expect(replace.getByLabel('文件',{exact:true})).toHaveJSProperty('multiple', false);
+  await replace.getByRole('button',{name:'取消',exact:true}).click();
+
   await admin.getByRole('link', { name: '员工管理' }).click();
   await employeeRow.getByRole('button', { name: '停用', exact: true }).click();
   await admin.getByRole('button', { name: '确定', exact: true }).click();
@@ -493,6 +550,7 @@ record(mailbox,100,1,parse_message(item.as_bytes()))
   await expect(admin.getByRole('heading', {name:'外部访问地址'})).toBeVisible();
   await expect(admin.getByRole('heading', { name: '系统状态' })).toBeVisible();
   await expect(admin.getByText('未配置外部访问地址')).toBeVisible();
+  await expect(admin.getByText(/^团队版 v\d+\.\d+\.\d+$/)).toBeVisible();
   await admin.route('**/api/v1/system', async route => {
     const response = await route.fetch();
     await route.fulfill({response, json:{...await response.json(), external_login_url:'https://team.example:8443/login'}});

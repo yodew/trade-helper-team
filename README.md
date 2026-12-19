@@ -6,7 +6,26 @@
 
 功能范围和验收标准见 [团队版开发指引](apps/trade-helper-team/AGENTS.md)，开发进度见 [首版迭代计划](apps/trade-helper-team/ITERATIONS.md)。
 
-## 部署
+## 用 Codex 升级
+
+在已部署团队版的电脑上，以原部署账号打开有终端权限的 Codex，复制下面一句话即可。无需手动下载、填写路径或运行命令。
+
+> 请按照 https://github.com/yodew/trade-helper-team/blob/main/apps/trade-helper-team/ops/UPGRADE-AGENT.md 将本机 Trade Helper 团队版安全升级到最新正式版，保留原有数据和配置，完成备份校验及升级验收后汇报结果。
+
+当前正式版为 **team-v0.2.0**。如需指定版本，将「最新正式版」改为对应标签。超管可在「系统状态」查看当前运行版本。各版变更、升级条件和数据影响见 [更新记录](CHANGELOG.md)。
+
+Codex 按[升级手册](apps/trade-helper-team/ops/UPGRADE-AGENT.md)自动锁定正式标签和提交，在目标发布包中执行以下命令。升级期间会短暂停服。需要系统授权时请在部署机本地确认，切勿把密码或令牌发给 Codex。
+
+```bash
+cd apps/trade-helper-team
+bash ops/upgrade.sh --check
+# 由 Agent 核验业务基准、备份状态和维护窗口，通过后执行
+bash ops/upgrade.sh --apply
+```
+
+原实例、数据库身份、邮箱密钥或备份异常时停止并保留现场。升级不允许重新初始化数据库或管理员。**发布到 GitHub 不会自动更新已部署的实例。**
+
+## 首次部署
 
 [部署指南](apps/trade-helper-team/ops/README.md)涵盖 Apple Silicon Mac mini 和 Ubuntu LTS 的一键安装、员工登录、邮箱与 AI 连接配置、升级、备份和生产验收。
 

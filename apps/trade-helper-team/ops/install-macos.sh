@@ -77,7 +77,7 @@ fi
 mkdir -p "$data_dir"/{postgres,socket,logs,caddy,release,services,bin}
 platform=Darwin
 source "$app_dir/ops/deployment-preflight.sh"
-release="${TRADE_HELPER_RELEASE:-0.1.0}"
+release="${TRADE_HELPER_RELEASE:?请从 install.sh 执行版本检查}"
 backup_dir="${TRADE_HELPER_BACKUP_DIR:?Set the backup directory}"
 registry_dir="$HOME/.config/trade-helper-team"
 server="$data_dir/release/server"

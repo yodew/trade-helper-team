@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict
 
+from . import __version__
 from .accounts import router as accounts_router
 from .assistant import router as assistant_router
 from .customer_imports import router as customer_files_router
@@ -32,7 +33,7 @@ class HealthResponse(BaseModel):
     status: Literal["ok"] = "ok"
 
 
-app = FastAPI(title="Trade Helper Team")
+app = FastAPI(title="Trade Helper Team", version=__version__)
 app.include_router(accounts_router)
 app.include_router(customers_router)
 app.include_router(customer_files_router)

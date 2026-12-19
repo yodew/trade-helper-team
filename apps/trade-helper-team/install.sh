@@ -60,11 +60,10 @@ for directory in "$data_dir" "$backup_dir"; do
     die '路径不能包含换行、美元符号或 # 字符'
   fi
 done
-release="${TRADE_HELPER_RELEASE:-0.1.0}"
-if [[ -s "$data_dir/release-version" && "$release" == "$(cat "$data_dir/release-version")" && "$release" =~ -[0-9a-f]{32}$ ]]; then
-  release="${release%-*}"
+release="$(bash "$app_dir/ops/release-id.sh")"
+if [[ -s "$data_dir/release-version" ]]; then
+  check_upgrade_version "$(cat "$data_dir/release-version")" "$release"
 fi
-release="$(bash "$app_dir/ops/release-id.sh" "$release")"
 export TRADE_HELPER_BACKUP_DIR="$backup_dir" TRADE_HELPER_RELEASE="$release"
 case "$platform" in
   Linux)

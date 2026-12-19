@@ -94,7 +94,7 @@ export function ResourceAttachments({ id, value = emptySelection, onChange, disa
           <div className="attachment-file">{file && <ResourceThumb file={file} />}
             <span>{name}{file && <small> · {file.visibility === 'public' ? '公共资源' : '个人资源'}</small>}</span>
           </div>
-          <Button type="link" aria-label={`移除 ${name}`}
+          <Button type="link" disabled={!!disabled} aria-label={`移除 ${name}`}
             onClick={() => onChange?.(value.filter((item) => item !== resourceId))}>移除</Button>
         </li>;
       })}
@@ -105,8 +105,9 @@ export function ResourceAttachments({ id, value = emptySelection, onChange, disa
   </div>;
 }
 
-export function SelectedFiles({ids, metadata, compact = false}: {
+export function SelectedFiles({ids, metadata, compact = false, remove, disabled = false}: {
   ids: readonly string[]; metadata: ReturnType<typeof useSelectedResources>; compact?: boolean;
+  remove?: (id: string) => void; disabled?: boolean;
 }) {
   const visible = compact ? ids.slice(0, 2) : ids;
   if (!ids.length) return null;
@@ -117,6 +118,7 @@ export function SelectedFiles({ids, metadata, compact = false}: {
       return <div className="attachment-file" key={file.id}>
         <ResourceThumb file={file} />
         {!compact && <span>{file.name}{file.description && <small>{file.description}</small>}</span>}
+        {remove && <Button type="link" disabled={disabled} aria-label={`移除 ${file.name}`} onClick={() => remove(id)}>移除</Button>}
       </div>;
     })}
     {compact && ids.length > visible.length && <small>+{ids.length - visible.length}</small>}

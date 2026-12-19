@@ -19,6 +19,7 @@ const lanSchema = z.object({
 });
 type Lan = z.infer<typeof lanSchema>;
 const schema = z.object({
+  version:z.string(),
   lan:lanSchema.nullish(),
   external_login_url: z.string().nullable(),
   sustained_memory_pressure: z.boolean(),
@@ -99,7 +100,7 @@ export function SystemStatus() {
   const data = status.data;
   const free = data && data.volume_total ? (100 * data.volume_free / data.volume_total) : 0;
   return <>
-    <div className="page-heading"><h1>系统状态</h1><Button onClick={() => void status.refetch()} loading={status.isFetching}>刷新</Button></div>
+    <div className="page-heading"><h1>系统状态</h1>{data && <span className="muted-text">团队版 v{data.version}</span>}<Button onClick={() => void status.refetch()} loading={status.isFetching}>刷新</Button></div>
     {status.isPending && <p>正在读取系统状态…</p>}
     {status.isError && <Alert type="error" message={errorText(status.error)} />}
     {data && <>
