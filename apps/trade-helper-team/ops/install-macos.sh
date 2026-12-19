@@ -144,7 +144,7 @@ export TRADE_HELPER_MAIL_KEY_FILE="$data_dir/keys/mail.key"
 export TRADE_HELPER_FRONTEND_DIR="$data_dir/release/web/dist"
 cat >"$data_dir/services/Caddyfile.template" <<'CADDY'
 {
-	admin off
+	admin __ADMIN_SOCKET__
 	auto_https disable_redirects
 	skip_install_trust
 	default_sni __HOST__

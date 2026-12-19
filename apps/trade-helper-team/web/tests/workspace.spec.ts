@@ -501,6 +501,41 @@ record(mailbox,100,1,parse_message(item.as_bytes()))
   await expect(admin.getByRole('link', {name:'https://team.example:8443/login'}))
     .toHaveAttribute('href','https://team.example:8443/login');
   await admin.unroute('**/api/v1/system');
+  let bound = '192.168.5.10';
+  const current = '192.168.7.12';
+  const proposed = 'https://' + current + ':8443/login';
+  const lanStatus = () => ({bound_ip:bound,current_ip:current,interface:'en0',proposed_url:proposed,notice:null});
+  await admin.route('**/api/v1/system', async route => {
+    const response = await route.fetch();
+    await route.fulfill({response, json:{...await response.json(), lan:lanStatus(),
+      external_login_url:'https://' + bound + ':8443/login'}});
+  });
+  await admin.route('**/api/v1/system/refresh-access', async route => {
+    expect(route.request().method()).toBe('POST');
+    expect(route.request().postDataJSON()).toEqual({bound_ip:bound,current_ip:current});
+    bound = current;
+    await route.fulfill({json:lanStatus()});
+  });
+  await admin.getByRole('button', {name:'刷新',exact:true}).click();
+  const accessPanel = admin.getByRole('region',{name:'外部访问地址'});
+  await expect(accessPanel.getByText('检测到局域网地址变化')).toBeVisible();
+  await expect(accessPanel.getByRole('link',{name:/192.168.5.10/})).toHaveCount(0);
+  await admin.setViewportSize({width:390,height:844});
+  await accessPanel.screenshot({path:evidence.outputPath('lan-change.png'),animations:'disabled'});
+  await accessPanel.getByRole('button',{name:'刷新访问地址'}).click();
+  const confirmLan = admin.getByRole('dialog',{name:'确认刷新访问地址'});
+  await expect(confirmLan.getByText(proposed)).toBeVisible();
+  await confirmLan.getByRole('button',{name:/取.*消/}).click();
+  await expect(confirmLan).toBeHidden();
+  expect(bound).toBe('192.168.5.10');
+  await accessPanel.getByRole('button',{name:'刷新访问地址'}).click();
+  await confirmLan.getByRole('button',{name:'确认刷新'}).click();
+  await expect(accessPanel.getByRole('link',{name:proposed})).toHaveAttribute('href',proposed);
+  await expect(accessPanel.getByText(/已通过本机 HTTPS/)).toBeVisible();
+  await admin.setViewportSize({width:1440,height:900});
+  await accessPanel.screenshot({path:evidence.outputPath('lan-ready.png'),animations:'disabled'});
+  await admin.unroute('**/api/v1/system/refresh-access');
+  await admin.unroute('**/api/v1/system');
   const navigation = admin.getByRole('navigation', { name: '工作区' });
   expect((await navigation.getByRole('link').allTextContents()).slice(-2)).toEqual(['系统状态', 'AI 连接']);
   await expect(admin.getByRole('region', { name: 'Codex App Server' })).toHaveCount(0);

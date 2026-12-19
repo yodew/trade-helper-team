@@ -1,8 +1,8 @@
 import { useState } from 'react';
-import { Alert, Button, Descriptions, Progress, Segmented, Table, Tag, Typography } from 'antd';
-import { useQuery } from '@tanstack/react-query';
+import { Alert, Button, Descriptions, Modal, Progress, Segmented, Table, Tag, Typography } from 'antd';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { z } from 'zod';
-import { api, errorText } from './api';
+import { api, errorText, status as httpStatus } from './api';
 
 const worker = z.object({ name: z.string(), last_seen: z.string() });
 const history = z.object({
@@ -13,7 +13,13 @@ const history = z.object({
 const employee = z.object({
   id: z.uuid(), display_name: z.string(), is_active: z.boolean(), resource_count: z.number(), bytes_used: z.number(), weekly_growth_bytes: z.number().nullable(),
 });
+const lanSchema = z.object({
+  bound_ip:z.string().nullable(), current_ip:z.string().nullable(), interface:z.string().nullable(),
+  proposed_url:z.string().nullable(), notice:z.string().nullable(),
+});
+type Lan = z.infer<typeof lanSchema>;
 const schema = z.object({
+  lan:lanSchema.nullish(),
   external_login_url: z.string().nullable(),
   sustained_memory_pressure: z.boolean(),
   volume_online: z.boolean(), disk_warning_percent: z.number(), disk_critical_percent: z.number(),
@@ -33,10 +39,63 @@ const schema = z.object({
 const volumeLabel = (bytes: number | null | undefined) => bytes == null ? '未采集' : gib(bytes);
 const gib = (bytes: number) => `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
 
+function AccessPanel({url, lan, refresh}: {
+  url:string | null; lan:Lan | null | undefined; refresh:() => Promise<unknown>;
+}) {
+  const [pending, setPending] = useState<Lan | null>(null);
+  const update = useMutation({
+    mutationFn: async (target: Lan) => lanSchema.parse(await api.post('/api/v1/system/refresh-access', {
+      json:{bound_ip:target.bound_ip, current_ip:target.current_ip},
+    }).json()),
+    onSettled: async () => { setPending(null); await refresh(); },
+  });
+  const changed = !!lan && lan.bound_ip !== lan.current_ip;
+  const ready = !!url && !changed && !lan?.notice && !update.isPending;
+  return <section className="mail-panel access-panel" aria-labelledby="access-title">
+    <div className="access-heading">
+      <h2 id="access-title">外部访问地址</h2>
+      {lan && <Button type={changed ? 'primary' : 'default'} loading={update.isPending}
+        disabled={!lan.current_ip || !!lan.notice}
+        onClick={() => { update.reset(); setPending(lan); }}>刷新访问地址</Button>}
+    </div>
+    {url ? ready
+      ? <Typography.Text copyable={{text:url, tooltips:['复制登录地址', '已复制']}}>
+          <a href={url}>{url}</a>
+        </Typography.Text>
+      : <span className="muted-text">原登录地址　{url}</span>
+      : <strong>未配置外部访问地址</strong>}
+    {lan && <div className="access-addresses">
+      <span>代理绑定 <code>{lan.bound_ip ?? '未绑定'}</code></span>
+      <span>当前网卡{lan.interface && ' · ' + lan.interface} <code>{lan.current_ip ?? '待确认'}</code></span>
+    </div>}
+    {update.isPending && <p role="status">正在核对网卡、HTTPS 证书和登录页…</p>}
+    {update.isError && <Alert showIcon type="error" message={httpStatus(update.error,409)
+      ? '网络状态已变化或正在刷新，请核对最新地址后再试。'
+      : '无法验证新入口，请在部署机检查网卡、代理和证书后重试。'} />}
+    {lan?.notice ? <Alert showIcon type="warning" message={lan.notice} />
+      : changed && !update.isPending && <Alert type="warning" showIcon
+        message="检测到局域网地址变化" description="旧地址可能已失效。确认已连接可信办公网后，请刷新访问地址。" />}
+    {update.isSuccess && ready && update.data.proposed_url === url &&
+      <Alert type="success" showIcon message="已通过本机 HTTPS 和登录页验证，请在员工设备上确认访问。" />}
+    {ready && <p>员工连接办公局域网后使用此地址登录。首次使用前，请在员工设备上核对并信任团队根证书。</p>}
+    {!url && !lan && <p>请部署人员核对办公网卡、HTTPS 监听和证书，再从员工设备验证登录。</p>}
+    {(!url || changed || lan?.notice) && ['localhost','127.0.0.1','[::1]'].includes(window.location.hostname) &&
+      <p>仅本机登录 <a href="/login">{window.location.origin}/login</a></p>}
+    <Modal title="确认刷新访问地址" open={!!pending} okText="确认刷新" cancelText="取消"
+      confirmLoading={update.isPending} onCancel={() => { if (!update.isPending) setPending(null); }}
+      onOk={() => { if (pending && !update.isPending) update.mutate(pending); }}>
+      <p>请确认当前网络是可信办公网。刷新后，同一局域网的设备可通过以下地址访问团队版。</p>
+      <strong>{pending?.proposed_url}</strong>
+      <p>监听网卡 {pending?.interface} · {pending?.current_ip}</p>
+      <p>切换后旧链接可能失效。数据库、邮件任务和 AI 任务会继续运行。</p>
+    </Modal>
+  </section>;
+}
+
 export function SystemStatus() {
   const [days, setDays] = useState<7 | 30>(7);
   const status = useQuery({ queryKey: ['system-status'], refetchInterval: 15000, queryFn: async () =>
-    schema.parse(await api.get('/api/v1/system').json()) });
+    schema.parse(await api.get('/api/v1/system', {cache:'no-store'}).json()) });
   const data = status.data;
   const free = data && data.volume_total ? (100 * data.volume_free / data.volume_total) : 0;
   return <>
@@ -44,20 +103,7 @@ export function SystemStatus() {
     {status.isPending && <p>正在读取系统状态…</p>}
     {status.isError && <Alert type="error" message={errorText(status.error)} />}
     {data && <>
-      <section className="mail-panel access-panel" aria-labelledby="access-title">
-        <h2 id="access-title">外部访问地址</h2>
-        {data.external_login_url ? <>
-          <Typography.Text copyable={{text:data.external_login_url, tooltips:['复制登录地址', '已复制']}}>
-            <a href={data.external_login_url}>{data.external_login_url}</a>
-          </Typography.Text>
-          <p>员工连接办公局域网后使用此地址登录。首次使用前，请在员工设备上核对并信任团队根证书。</p>
-        </> : <>
-          <strong>未配置外部访问地址</strong>
-          {['localhost','127.0.0.1','[::1]'].includes(window.location.hostname) &&
-            <p>仅本机登录 <a href="/login">{window.location.origin}/login</a></p>}
-          <p>局域网访问是部署必需项。请部署人员核对办公网卡、HTTPS 监听和证书，再从员工设备验证登录。</p>
-        </>}
-      </section>
+      <AccessPanel url={data.external_login_url} lan={data.lan} refresh={status.refetch} />
       {!data.volume_online && <Alert type="error" message="数据卷离线" />}
       {data.volume_online && free < data.disk_warning_percent &&
         <Alert type={free < data.disk_critical_percent ? 'error' : 'warning'} message="数据卷可用空间不足" />}

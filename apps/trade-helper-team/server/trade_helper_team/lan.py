@@ -53,7 +53,7 @@ def valid_endpoint(host: str, bind_ip: str) -> bool:
 def interfaces() -> dict[str, str]:
     """Return local IPv4 addresses and interface names, without making connections."""
     if sys.platform == "darwin":
-        output = subprocess.check_output(["/sbin/ifconfig", "-a"], text=True)
+        output = subprocess.check_output(["/sbin/ifconfig", "-a"], text=True, timeout=3)
         devices = {}
         device = ""
         for line in output.splitlines():
@@ -137,17 +137,35 @@ def startup_endpoint(root: Path, devices: dict[str, str]) -> tuple[str, str]:
     return select_endpoint("", "", devices)
 
 
-def prepare_proxy(root: Path, devices: dict[str, str]) -> Path:
-    """Render one atomic configuration for both launchd's Caddy and system status."""
-    host, address = startup_endpoint(root, devices)
-    services = root / "services"
-    template = (services / "Caddyfile.template").read_text()
-    target = services / "Caddyfile"
-    with tempfile.NamedTemporaryFile(mode="w", dir=services, delete=False) as tmp:
-        tmp.write(f"# team-endpoint {host} {address}\n")
-        tmp.write(template.replace("__HOST__", host).replace("__BIND_IP__", address))
+def admin_socket(root: Path) -> str:
+    return "unix/" + str(root / "services/caddy.sock")
+
+
+def proxy_config(root: Path, endpoint: tuple[str, str] | None) -> str:
+    """Use only the installed template. A fallback can keep localhost alone."""
+    template = (root / "services/Caddyfile.template").read_text()
+    template = template.replace("__ADMIN_SOCKET__", json.dumps(admin_socket(root) + "|0600", ensure_ascii=False))
+    if endpoint is None:
+        start = template.index("https://__HOST__:")
+        end = template.index("https://localhost:", start)
+        return "# team-endpoint - -\n" + (template[:start] + template[end:]).replace("__HOST__", "localhost")
+    host, address = endpoint
+    if not valid_endpoint(host, address):
+        raise ValueError("局域网地址无效")
+    return f"# team-endpoint {host} {address}\n" + template.replace("__HOST__", host).replace("__BIND_IP__", address)
+
+
+def publish_config(root: Path, content: str) -> Path:
+    target = root / "services/Caddyfile"
+    with tempfile.NamedTemporaryFile(mode="w", dir=target.parent, delete=False) as tmp:
+        tmp.write(content)
     os.replace(tmp.name, target)
     return target
+
+
+def prepare_proxy(root: Path, devices: dict[str, str]) -> Path:
+    """Render one atomic configuration for both launchd's Caddy and system status."""
+    return publish_config(root, proxy_config(root, startup_endpoint(root, devices)))
 
 
 def proxy_endpoint(path: Path) -> tuple[str, str]:

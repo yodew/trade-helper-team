@@ -175,7 +175,12 @@ h1 { margin:0; font-size:24px; font-weight:650; line-height:1.3; }
 }
 .model-controls .ant-select { min-width:0; width:100%; }
 .access-panel { overflow-wrap:anywhere; margin-bottom:16px; }
-.access-panel h2 { font-size:16px; margin:0 0 8px; }
+.access-heading,.access-addresses { display:flex; flex-wrap:wrap; align-items:center; gap:8px 18px; }
+.access-heading { justify-content:space-between; margin-bottom:10px; }
+.access-panel h2 { font-size:16px; margin:0; }
+.access-addresses { color:var(--muted); margin-block:12px; font-size:13px; }
+.access-addresses code { color:var(--ink); font-size:14px; }
+.access-panel .ant-alert { margin:12px 0 0; }
 .access-panel p { color:var(--muted); margin:6px 0 0; }
 .help { max-width:1000px; }
 .help .page-heading { justify-content:flex-start; }

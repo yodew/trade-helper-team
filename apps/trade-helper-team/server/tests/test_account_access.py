@@ -192,6 +192,19 @@ def test_initialization_and_employee_session_lifecycle(
             assert stats["volume_online"] and stats["host_booted_at"]
             assert stats["last_ai_check_status"] == "succeeded"
             assert stats["history"][0]["temporary_bytes"] == 0
+            from trade_helper_team.lan_access import LanStatus
+
+            endpoint = "/api/v1/system/refresh-access"
+            target = {"current_ip": "10.2.0.1", "bound_ip": "10.1.0.1"}
+            assert admin.post(endpoint, json=target).status_code == 403
+            assert colleague.post(endpoint, json=target, headers={
+                "X-CSRF-Token": colleague.cookies["__Host-team-csrf"]
+            }).status_code == 403
+            assert admin.post(endpoint, json={**target, "host":"bogus"}, headers=headers).status_code == 422
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr("trade_helper_team.operations.refresh_access",
+                              lambda fields: LanStatus(bound_ip=fields.current_ip))
+                assert admin.post(endpoint, json=target, headers=headers).json()["bound_ip"] == target["current_ip"]
             verify_legacy_import(tmp_path)
 
 

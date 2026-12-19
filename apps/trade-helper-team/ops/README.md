@@ -13,7 +13,7 @@
 
 **网页入口和 AI 连接使用各自的地址。** 网页使用上表的 HTTPS 入口。Codex App Server 由部署者单独安装、登录和启动，团队版 Web 和后台进程读取它的连接配置。
 
-超管在「系统状态 → 外部访问地址」复制员工登录链接。链接根据部署主机名和上表中的 HTTPS 端口生成，未设置域名时直接使用内网 IP。页面不会修改网络监听或验证其他设备的网络。管理员和员工登录后可从「使用文档」查看各自的操作步骤。
+超管在「系统状态 → 外部访问地址」复制员工登录链接。链接根据部署主机名和上表中的 HTTPS 端口生成，未设置域名时直接使用内网 IP。macOS 支持检测换网并由超管手动确认更新监听，员工设备的网络连通性仍需单独验证。管理员和员工登录后可从「使用文档」查看各自的操作步骤。
 
 ## 2. 一键安装
 
@@ -45,7 +45,7 @@ export TRADE_HELPER_DATA_DIR="$HOME/.trade-helper-team"
 ./install.sh --init-new
 ```
 
-macOS 每次启动代理都会重新核对办公网 IP。换网后可仅重启代理，用户级执行 `launchctl kickstart -k "gui/$(id -u)/local.trade-helper-team.proxy"`，系统级执行 `sudo launchctl kickstart -k system/local.trade-helper-team.proxy`。从「系统状态」复制更新后的登录地址并验证证书。Caddy 在指定办公网 IP 上提供 HTTPS 8443，同时保留本机运维入口 `https://localhost:8443/login`。Web API 在 `127.0.0.1:18080` 监听，数据库使用本机 Unix socket。安装器注册 `local.trade-helper-team.db`、`local.trade-helper-team.web`、`local.trade-helper-team.worker`、`local.trade-helper-team.backup` 和 `local.trade-helper-team.proxy`，服务范围记录在数据目录的 `launchd-scope`。
+macOS 每次启动代理都会重新核对办公网 IP。换网后优先在服务器本机使用 [本机登录](https://localhost:8443/login) 进入「系统状态 → 外部访问地址」。页面每 15 秒检测网卡，页面顶部「刷新」仅重新读取状态。确认当前为可信办公网后，点「刷新访问地址」并核对新 IP。此操作通过仅部署账号可访问的 `services/caddy.sock` 热重载 HTTPS，使用原内部 CA 验证新地址的证书、健康接口和登录页，数据库及后台任务继续运行。若验证失败且旧地址已不在本机，将尝试只保留本机入口。多网卡无法判定、内网域名失效时先修正部署配置。手工恢复时可仅重启代理，用户级执行 `launchctl kickstart -k "gui/$(id -u)/local.trade-helper-team.proxy"`，系统级执行 `sudo launchctl kickstart -k system/local.trade-helper-team.proxy`。从「系统状态」复制更新后的登录地址并验证证书。Caddy 在指定办公网 IP 上提供 HTTPS 8443，同时保留本机运维入口 `https://localhost:8443/login`。Web API 在 `127.0.0.1:18080` 监听，数据库使用本机 Unix socket。安装器注册 `local.trade-helper-team.db`、`local.trade-helper-team.web`、`local.trade-helper-team.worker`、`local.trade-helper-team.backup` 和 `local.trade-helper-team.proxy`，服务范围记录在数据目录的 `launchd-scope`。
 
 ### Ubuntu LTS
 

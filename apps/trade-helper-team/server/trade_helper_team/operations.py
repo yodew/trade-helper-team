@@ -14,11 +14,12 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import SQLAlchemyError
 
-from .accounts import SessionCookie, current_account, require_admin
+from .accounts import CsrfHeader, SessionCookie, audit, current_account, require_admin
 from .capacity import DailyCapacity, Volume, volume
 from .codex_rpc import configured_endpoint
 from .database import database
 from .lan import proxy_endpoint, valid_endpoint
+from .lan_access import LanStatus, RefreshRequest, network_status, refresh_access
 
 router = APIRouter(prefix="/api/v1")
 
@@ -119,6 +120,7 @@ class SystemStatus(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     external_login_url: str | None
+    lan: LanStatus | None
     volume_total: int
     volume_free: int
     volume_online: bool
@@ -166,6 +168,18 @@ def readiness(workers: bool = False, since: int = 0) -> Readiness:
     except (KeyError, SQLAlchemyError):
         pass
     raise HTTPException(503, "Database or schema not ready")
+
+
+@router.post("/system/refresh-access")
+def refresh_lan(
+    request: RefreshRequest, session: SessionCookie = None, csrf: CsrfHeader = None
+) -> LanStatus:
+    with database().begin() as connection:
+        actor = current_account(connection, session, csrf, write=True)
+        require_admin(actor)
+        state = refresh_access(request)
+        audit(connection, actor.id, actor.id, "refresh_lan_access")
+        return state
 
 
 @router.get("/system")
@@ -296,6 +310,7 @@ def system_status(session: SessionCookie = None) -> SystemStatus:
         | {
             "volume_total": disk.total_bytes,
             "external_login_url": external_login_url(),
+            "lan": network_status(),
             "volume_free": disk.free_bytes,
             "volume_online": disk.online,
             "disk_warning_percent": warning,
